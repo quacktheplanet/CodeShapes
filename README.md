@@ -75,7 +75,8 @@ codeshapes check examples/pot.shape                # measure it and report probl
 - **`build`** writes one of three formats:
   - `.stl`: triangles, in millimetres, which is what slicers expect.
   - `.obj`: metres, with faces kept as quads and n-gons.
-  - `.glb` (glTF): metres, with normals, UVs and a material per part.
+  - `.glb` (glTF): metres, with normals, a material per part, and UVs laid out for the whole
+    shape: every surface at the same scale, none overlapping.
 - **`check`** prints each part's size, face counts and whether it is closed, and warns about
   parts that float free or cuts that remove nothing.
 
@@ -141,9 +142,11 @@ What it does not do yet:
 
 - **`bevel` lines are not built** by this package or the live page. Use `round` and `chamfer`
   in profiles instead; those are built everywhere.
-- **UVs are basic.** glTF files carry UVs, and they survive booleans, but each surface is
-  mapped to the whole 0 to 1 square: surfaces overlap in UV space and are not scaled to their
-  real size. There are no textures or baked maps yet, only a colour per part.
+- **No textures or baked maps.** glTF files have a UV layout ready for a texture, but Code
+  Shapes doesn't make textures yet: parts get a plain colour.
+- **Round surfaces stretch in the UV layout.** Flat and straight-walled surfaces keep their
+  real proportions. A ball or a strongly tapered wall is laid out as a rectangle, so a texture
+  looks uneven there. `codeshapes build` reports the stretch.
 - **No animation.** A shape depends on its sliders, not on time.
 
 The [roadmap](docs/roadmap.md) has the full list and the plan.

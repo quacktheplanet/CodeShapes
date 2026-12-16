@@ -40,6 +40,7 @@ class Mesh:
         self.notes = list(notes)            # [(severity, message)] from the booleans
         self._parts = parts                 # what it was built from, for `textured()`
         self._textured = None
+        self._atlas = None
 
     def triangles(self):
         """(m, 3) vertex indices: every face triangulated."""
@@ -67,6 +68,14 @@ class Mesh:
                 self._textured = (np.vstack(points).astype(np.float64), np.vstack(uvs).astype(np.float64),
                                   np.vstack(tris), np.asarray(owner, np.int64))
         return self._textured
+
+    def atlas(self, margin=0.01):
+        """`textured()` with one UV layout for the whole shape: see `atlas`. Returns
+        (points, uvs, tris, part_of_tri, info)."""
+        key = float(margin)
+        if self._atlas is None or self._atlas[0] != key:
+            self._atlas = (key, atlas(*self.textured(), margin=margin))
+        return self._atlas[1]
 
     def __repr__(self):
         return f"Mesh({len(self.verts)} verts, {len(self.polys)} faces, {len(self.part_names)} parts)"
@@ -151,11 +160,153 @@ def smooth_normals(points, tris, angle=SMOOTH_ANGLE):
     return out
 
 
-def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness=0.0):
+# ---- one UV layout for the whole shape ---------------------------------------------------
+# Every command gives its surfaces UVs of their own (around and along a revolve, across a
+# cap), each filling the 0 to 1 square. To paint or bake one texture for a whole shape, the
+# surfaces must share the square without overlapping, at one scale. The code already says what
+# the surfaces are, so nothing is unwrapped: each connected piece of UVs is a chart, each chart
+# is stretched to its real proportions, and the charts are packed side by side.
+
+def _charts(tris, owner):
+    """Which chart each triangle is in: triangles of one part joined across shared edges. A
+    vertex is a point with one UV, so a seam or a hard edge between two surfaces has no shared
+    edge and ends a chart. (Sharing one vertex is not enough: a cap and a wall can agree on a
+    corner's UV by chance.)"""
+    parent = list(range(len(tris)))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    seen = {}
+    for k, (t, who) in enumerate(zip(tris, owner)):
+        for i in range(3):
+            a, b = int(t[i]), int(t[(i + 1) % 3])
+            edge = (int(who), min(a, b), max(a, b))
+            if edge in seen:
+                parent[find(k)] = find(seen[edge])
+            else:
+                seen[edge] = k
+    roots = [find(k) for k in range(len(tris))]
+    names = {r: k for k, r in enumerate(dict.fromkeys(roots))}
+    return np.asarray([names[r] for r in roots], np.int64)
+
+
+def _true_scale(points, uvs, tris):
+    """(su, sv): how far one unit of u and of v really goes on this chart, as the best fit of
+    its triangle edges' lengths (length^2 = (su du)^2 + (sv dv)^2). None if the UVs are flat."""
+    a, b = tris[:, [0, 1, 2]].reshape(-1), tris[:, [1, 2, 0]].reshape(-1)
+    d = (uvs[b] - uvs[a]) ** 2
+    length = ((points[b] - points[a]) ** 2).sum(axis=1)
+    if float(d.sum()) < 1e-18:
+        return None
+    fit, *_ = np.linalg.lstsq(d, length, rcond=None)
+    if not np.isfinite(fit).all() or fit.min() <= 0:               # one direction unused: share the other's
+        both = float(length.sum() / d.sum())
+        fit = np.where(fit > 0, fit, both)
+    return math.sqrt(float(fit[0])), math.sqrt(float(fit[1]))
+
+
+def _flat(points):
+    """UVs for a chart that has none: its points laid flat on its own best plane, in metres."""
+    centred = points - points.mean(axis=0)
+    _u, _s, axes = np.linalg.svd(centred, full_matrices=False)
+    return centred @ axes[:2].T
+
+
+def _pack(sizes, margin):
+    """Lay boxes (w, h) out in rows inside a square: ([(x, y)], side). Tallest first, trying a
+    few row widths and keeping the smallest square."""
+    order = sorted(range(len(sizes)), key=lambda k: -sizes[k][1])
+    area = sum((w + margin) * (h + margin) for w, h in sizes)
+    widest = max(w for w, _h in sizes) + margin
+    best = None
+    for grow in (1.0, 1.05, 1.1, 1.2, 1.35, 1.5, 1.75, 2.0, 2.5, 3.0):
+        row_width = max(widest, math.sqrt(area) * grow)
+        x = y = row = 0.0
+        spots = [None] * len(sizes)
+        for k in order:
+            w, h = sizes[k][0] + margin, sizes[k][1] + margin
+            if x > 0 and x + w > row_width + 1e-12:
+                x, y, row = 0.0, y + row, 0.0
+            spots[k] = (x + margin / 2, y + margin / 2)
+            x, row = x + w, max(row, h)
+        side = max(row_width, y + row)
+        if best is None or side < best[1]:
+            best = (spots, side)
+    return best
+
+
+def atlas(points, uvs, tris, owner, margin=0.01):
+    """One UV layout for the whole shape: (points, uvs, tris, owner, info). Each chart (a
+    connected piece of a part's UVs) is scaled to its real proportions, all at the same size,
+    and the charts are packed into the 0 to 1 square without overlapping, `margin` (a share of
+    the square) apart. Vertices are repeated where two charts met at one.
+
+    info: charts, texels_per_metre (how many square widths one metre covers), fill (the share
+    of the square in use) and stretch (how far edge lengths in UV are from the real ones, as
+    a root-mean-square share: 0 is none)."""
+    chart = _charts(tris, owner)
+    count = int(chart.max()) + 1 if len(chart) else 0
+    if not count:
+        return points, uvs, tris, owner, {"charts": 0, "texels_per_metre": 0.0, "fill": 0.0, "stretch": 0.0}
+    pieces = []                                   # (its triangles, their points, local triangles, flat UVs)
+    error = weight = 0.0
+    for c in range(count):
+        mine = np.nonzero(chart == c)[0]
+        used, local = np.unique(tris[mine], return_inverse=True)
+        local = local.reshape(-1, 3)
+        p, uv = points[used], uvs[used]
+        scale = _true_scale(p, uv, local)
+        flat = uv * scale if scale else _flat(p)
+        a, b = local[:, [0, 1, 2]].reshape(-1), local[:, [1, 2, 0]].reshape(-1)
+        real = np.linalg.norm(p[b] - p[a], axis=1)
+        drawn = np.linalg.norm(flat[b] - flat[a], axis=1)
+        error += float(((drawn - real) ** 2).sum())
+        weight += float((real ** 2).sum())
+        if np.ptp(flat[:, 1]) > np.ptp(flat[:, 0]):             # lay every chart on its side
+            flat = flat[:, ::-1]
+        pieces.append((mine, p, local, flat - flat.min(axis=0)))
+    span = math.sqrt(sum(float(np.prod(f.max(axis=0))) for _m, _p, _l, f in pieces)) or 1.0
+    cut = []                                      # a strip longer than the square is cut into lengths
+    for mine, p, local, flat in pieces:
+        lengths = int(math.ceil(float(flat[:, 0].max()) / span - 1e-9))
+        if lengths <= 1:
+            cut.append((mine, p, local, flat))
+            continue
+        middle = flat[local][:, :, 0].mean(axis=1)
+        which = np.minimum((middle / (float(flat[:, 0].max()) / lengths)).astype(int), lengths - 1)
+        for k in range(lengths):
+            rows = np.nonzero(which == k)[0]
+            if not len(rows):
+                continue
+            used, again = np.unique(local[rows], return_inverse=True)
+            cut.append((mine[rows], p[used], again.reshape(-1, 3), flat[used] - flat[used].min(axis=0)))
+    boxes = [(float(f[:, 0].max()), float(f[:, 1].max())) for _m, _p, _l, f in cut]
+    spots, side = _pack(boxes, margin * span)
+    new_points, new_uvs, new_tris, start = [], [], np.zeros_like(tris), 0
+    for (mine, p, local, flat), (x, y) in zip(cut, spots):
+        new_tris[mine] = local + start
+        new_points.append(p)
+        new_uvs.append((flat + (x, y)) / side)
+        start += len(p)
+    info = {"charts": len(cut), "texels_per_metre": 1.0 / side,
+            "fill": sum(w * h for w, h in boxes) / (side * side),
+            "stretch": math.sqrt(error / weight) if weight else 0.0}
+    return np.vstack(new_points), np.vstack(new_uvs), new_tris, owner, info
+
+
+def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness=0.0, uv="atlas"):
     """Binary glTF 2.0 (.glb): one mesh, a primitive and a material per part, with positions,
     normals and UVs. Metres, Y up (glTF's convention; shapes are written Z up). `colors` is
-    {part name: (r, g, b)}, linear 0-1; other parts get `color`."""
-    points, uvs, tris, owner = mesh.textured()
+    {part name: (r, g, b)}, linear 0-1; other parts get `color`. `uv` is "atlas" (one layout for
+    the whole shape: nothing overlaps, everything at one scale; see `atlas`) or "surface" (each
+    surface fills the 0 to 1 square, as the commands made them)."""
+    if uv not in ("atlas", "surface"):
+        raise ExprError(f"uv is 'atlas' or 'surface', not {uv!r}")
+    points, uvs, tris, owner = mesh.atlas()[:4] if uv == "atlas" else mesh.textured()
     normals = smooth_normals(points, tris)
     y_up = lambda a: np.stack([a[..., 0], a[..., 2], -a[..., 1]], axis=-1)
     chunks, views, accessors, primitives, materials = [], [], [], [], []
@@ -206,10 +357,11 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness
             + struct.pack("<I4s", len(text), b"JSON") + text + struct.pack("<I4s", len(binary), b"BIN\0") + binary)
 
 
-def write(mesh, path, scale=None, colors=None):
+def write(mesh, path, scale=None, colors=None, uv="atlas"):
     """Write the mesh to `path`; the ending picks the format (.obj, .stl or .glb). `scale`
     multiplies every coordinate: 1 for OBJ and 1000 for STL unless given (glTF is always
-    metres). `colors` is {part name: (r, g, b)} for glTF. Returns the unit written."""
+    metres). `colors` is {part name: (r, g, b)} and `uv` is "atlas" or "surface", both for glTF.
+    Returns the unit written."""
     ending = os.path.splitext(str(path))[1].lower()
     if ending == ".obj":
         if scale not in (None, 1, 1.0):
@@ -225,6 +377,6 @@ def write(mesh, path, scale=None, colors=None):
         if scale not in (None, 1, 1.0):
             raise ExprError("glTF is always in metres: leave --scale out")
         with open(path, "wb") as fh:
-            fh.write(gltf_bytes(mesh, colors))
+            fh.write(gltf_bytes(mesh, colors, uv=uv))
         return "metres"
     raise ExprError(f"don't know how to write '{ending or path}': use .obj, .stl or .glb")

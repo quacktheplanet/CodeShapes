@@ -132,8 +132,63 @@ def test_files():
               "and refuses a scale for it (glTF is metres)")
 
 
+def overlap(uvs, tris, n=384):
+    """(texels covered twice, texels covered) with every triangle drawn onto an n x n grid."""
+    grid = np.zeros((n, n), np.int32)
+    for t in tris:
+        p = uvs[t] * n
+        lo = np.floor(p.min(axis=0)).astype(int).clip(0, n - 1)
+        hi = np.ceil(p.max(axis=0)).astype(int).clip(0, n)
+        ys, xs = np.mgrid[lo[1]:hi[1], lo[0]:hi[0]]
+        q = np.stack([xs + 0.5, ys + 0.5], axis=-1)
+        side = lambda a, b: (b[0] - a[0]) * (q[..., 1] - a[1]) - (b[1] - a[1]) * (q[..., 0] - a[0])
+        e = [side(p[0], p[1]), side(p[1], p[2]), side(p[2], p[0])]
+        m = 1e-6
+        grid[lo[1]:hi[1], lo[0]:hi[0]] += ((e[0] > m) & (e[1] > m) & (e[2] > m)) | ((e[0] < -m) & (e[1] < -m) & (e[2] < -m))
+    return int((grid > 1).sum()), int((grid > 0).sum())
+
+
+def test_seams():
+    solid = parse("part tube\n  profile\n    move 0.05, 0\n    line 0.05, 0.1\n  revolve segments 12\n").build()
+    uv = solid.uvs                                          # (quads, 4 corners, 2)
+    check(float(np.ptp(uv[:, :, 0], axis=1).max()) < 1 / 12 + 1e-6 and abs(float(uv[:, :, 0].max()) - 1.0) < 1e-6,
+          "the last face of a full turn runs on to u = 1, instead of stretching back to 0")
+    box = parse("part box\n  profile\n    move 0, 0\n    line 0.2, 0\n    line 0.2, 0.1\n    line 0, 0.1\n    close\n"
+                "  extrude 0.05\n").build()
+    walls = np.ptp(box.verts[box.faces][:, :, 2], axis=1) > 0          # not the two flat ends
+    across = np.sort(np.ptp(box.uvs[walls][:, :, 1], axis=1))
+    check(np.allclose(across, [1 / 6, 1 / 6, 1 / 3, 1 / 3], atol=1e-6),
+          "around a closed outline, each side gets its share of v by its length, the closing side too")
+
+
+def test_atlas():
+    for name in ("pot", "fitting", "gear", "housing", "stone", "cloth"):
+        mesh = export.build(parse(read(name)))
+        before, _uv, tris_before, _owner = mesh.textured()
+        points, uvs, tris, owner, info = mesh.atlas()
+        twice, covered = overlap(uvs, tris)
+        check(np.allclose(points[tris], before[tris_before]) and float(uvs.min()) >= 0 and float(uvs.max()) <= 1
+              and twice == 0 and covered > 0.35 * 384 * 384 and info["fill"] > 0.45,
+              f"{name}: one layout for the whole shape: the same surface, inside the square, nothing overlapping, "
+              f"{info['fill'] * 100:.0f}% used ({info['charts']} charts)")
+    for name, most in (("fitting", 0.01), ("gear", 0.001), ("housing", 0.02)):
+        info = export.build(parse(read(name))).atlas()[4]
+        check(info["stretch"] <= most, f"{name}: flat and straight-walled surfaces keep their real proportions "
+                                       f"({info['stretch'] * 100:.2f}% stretch)")
+    gear = export.build(parse(read("gear")))
+    points, uvs, tris, _owner, info = gear.atlas()
+    a, b = tris[:, [0, 1, 2]].reshape(-1), tris[:, [1, 2, 0]].reshape(-1)
+    ratio = np.linalg.norm(uvs[b] - uvs[a], axis=1) / np.linalg.norm(points[b] - points[a], axis=1)
+    check(float(np.ptp(ratio)) < 1e-3 * float(ratio.mean()) and abs(float(ratio.mean()) - info["texels_per_metre"]) < 1e-6 * ratio.mean(),
+          "gear: every edge is drawn at the same scale, the one the layout reports")
+    doc, prims = load(export.gltf_bytes(gear, uv="surface"))
+    check(len(prims) == 2, "the per-surface UVs can still be asked for")
+
+
 def main():
     test_uvs_through_booleans()
+    test_seams()
+    test_atlas()
     test_normals()
     test_files()
     print(f"\nAll {_checks} checks passed.")
