@@ -64,6 +64,7 @@ Then, from that folder:
 ```
 codeshapes page examples/pot.shape -o pot.html     # a live page: open it in a browser
 codeshapes build examples/pot.shape -o pot.stl     # a file for a 3D printer
+codeshapes build examples/pot.shape -o pot.glb     # glTF, for game engines, web viewers and 3D programs
 codeshapes build examples/pot.shape -o tall.obj --set height=0.14
 codeshapes check examples/pot.shape                # measure it and report problems
 ```
@@ -71,8 +72,10 @@ codeshapes check examples/pot.shape                # measure it and report probl
 - **`page`** writes one HTML file with the sliders, an editor for the source, and an OBJ
   download. It rebuilds the model in the browser as you drag or type. The page loads three.js
   and Manifold from the jsdelivr CDN, so the browser needs an internet connection to load them.
-- **`build`** writes `.obj` (metres, faces kept as quads and n-gons) or `.stl` (triangles, in
-  millimetres, which is what slicers expect).
+- **`build`** writes one of three formats:
+  - `.stl`: triangles, in millimetres, which is what slicers expect.
+  - `.obj`: metres, with faces kept as quads and n-gons.
+  - `.glb` (glTF): metres, with normals, UVs and a material per part.
 - **`check`** prints each part's size, face counts and whether it is closed, and warns about
   parts that float free or cuts that remove nothing.
 
@@ -108,6 +111,7 @@ shape = parse(source)
 mesh = export.build(shape, {"height": 0.12})    # slider values by name
 mesh.verts, mesh.polys, mesh.part_of_poly       # numpy points, faces, which part made each face
 export.write(mesh, "pot.stl")
+export.write(mesh, "pot.glb", colors={"pot": (0.8, 0.35, 0.2)})   # a colour per part
 
 page.shape_page("pot.html", source, title="Plant pot")
 ```
@@ -137,7 +141,9 @@ What it does not do yet:
 
 - **`bevel` lines are not built** by this package or the live page. Use `round` and `chamfer`
   in profiles instead; those are built everywhere.
-- **No UVs, materials or glTF export.** Output is geometry only, as OBJ or STL.
+- **UVs are basic.** glTF files carry UVs, and they survive booleans, but each surface is
+  mapped to the whole 0 to 1 square: surfaces overlap in UV space and are not scaled to their
+  real size. There are no textures or baked maps yet, only a colour per part.
 - **No animation.** A shape depends on its sliders, not on time.
 
 The [roadmap](docs/roadmap.md) has the full list and the plan.

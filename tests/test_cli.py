@@ -73,7 +73,7 @@ def test_files():
             export.write(mesh, os.path.join(work, "knob.xyz"))
             check(False, "an unknown ending is refused")
         except export.ExprError as exc:
-            check(".obj or .stl" in str(exc), "an unknown ending is refused, naming the ones that work")
+            check(".obj, .stl or .glb" in str(exc), "an unknown ending is refused, naming the ones that work")
 
 
 def test_commands():
