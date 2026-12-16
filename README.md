@@ -75,6 +75,8 @@ codeshapes check examples/pot.shape                # measure it and report probl
   is left out. The map carries the detail the lighter mesh can't show. It is worked out from
   the shape's own maths: there is no high-poly mesh and no cage. `--refine K` keeps K levels
   of the refine in the mesh, for a closer outline.
+- **`--occlusion`** bakes an ambient occlusion map into the `.glb`: soft shading in corners,
+  holes and where parts meet, so a model has depth before any lights are set up.
 - **`page`** writes one HTML file with the sliders, an editor for the source, and an OBJ
   download. It rebuilds the model in the browser as you drag or type. The page loads three.js
   and Manifold from the jsdelivr CDN, so the browser needs an internet connection to load them.
@@ -115,7 +117,8 @@ A `.glb` file from Code Shapes is ready to texture. Nobody has to unwrap it.
 
 **UVs come from the code.** A shape's surfaces are the ones its commands made: a revolve's wall,
 a cap, an extrude's sides. Each is laid out at its real proportions, all at one scale, and they
-are packed into the UV square without overlapping. Cuts keep their UVs.
+are packed into the UV square without overlapping. Cuts keep their UVs. A round surface, which
+can't lie flat in one piece, is cut into strips the way a globe's skin is printed.
 
 ![The UV layouts of four examples, coloured by part](docs/images/uv-layouts.png)
 
@@ -128,6 +131,13 @@ the vertices.
 
 *From left: the light mesh alone (1,860 triangles); with its baked normal map; with one level
 of refinement kept (7,580 triangles); the full geometry (121,100 triangles).*
+
+**So does ambient occlusion.** `--occlusion` bakes the soft shading of corners, holes and the
+places where parts meet.
+
+![Two models, each shown plain white and then with only its baked occlusion: the bore, bolt holes and the stone's contact with its plinth are shaded](docs/images/baked-occlusion.jpg)
+
+*Each model is shown unlit: first plain, then with nothing but its baked occlusion map.*
 
 ## Use it from Python
 
@@ -175,11 +185,9 @@ What it does not do yet:
 
 - **`bevel` lines are not built** by this package or the live page. Use `round` and `chamfer`
   in profiles instead; those are built everywhere.
-- **Normal maps only.** `--bake` makes a normal map from `displace`. There are no colour,
-  roughness or occlusion maps yet: parts get a plain colour.
-- **Round surfaces stretch in the UV layout.** Flat and straight-walled surfaces keep their
-  real proportions. A ball or a strongly tapered wall is laid out as a rectangle, so a texture
-  looks uneven there. `codeshapes build` reports the stretch.
+- **No colour or roughness maps.** Normal and occlusion maps can be baked, but parts get one
+  plain colour each.
+- **Baking occlusion is slow**: about half a minute for a 256-texel map.
 - **No animation.** A shape depends on its sliders, not on time.
 
 The [roadmap](docs/roadmap.md) has the full list and the plan.

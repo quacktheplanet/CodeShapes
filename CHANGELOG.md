@@ -1,8 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 (December 2026)
 
 - **The licence is now MIT.** Earlier versions were GPL-3.0-or-later.
+- **Round surfaces lie flat in the UV layout.** A chart that still stretches after scaling is laid
+  out row by row at its real width and cut into strips, like a globe's gores; then its edges are
+  eased toward their real lengths; and if it still won't lie flat it is cut by the way it faces.
+  Stretch on the examples: cloth 27.5% to 0.6%, stone 11.6% to 3.8%, vase 11.3% to 2.1%.
+- **Ambient occlusion maps.** `codeshapes build x.shape -o x.glb --occlusion` (or
+  `export.bake_occlusion(mesh, size)`) casts rays from every texel and stores the result as the
+  glTF occlusion texture.
 
 ## 0.4.0 (December 2026)
 
