@@ -211,9 +211,9 @@ What it does not do yet:
 
 - **Bevels are new.** `bevel` is built when you export and on the live page, picked by every
   name the language has. Square corners (a box, a pocket) come out round, and a rim's bevel
-  follows it round bends. Where three bevelled edges meet at other angles, the corner is
-  where the three cuts cross, and very small features (a bevel as wide as the detail it meets)
-  can leave a nick.
+  follows it round bends. A bevel ends on the face its edge stops at, and fades out where
+  there is no room for it (the end of a groove). Where three bevelled edges meet at angles
+  that are not square, the corner is where the three cuts cross.
 - **The live page shows plain colours only.** It doesn't draw looks that change from place to
   place, or roughness and metal; export a `.glb` to see those.
 - **Baking occlusion takes a while**: 9 to 15 seconds for a 256-texel map of the examples,
