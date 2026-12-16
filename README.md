@@ -70,9 +70,11 @@ codeshapes build examples/pot.shape -o tall.obj --set height=0.14
 codeshapes check examples/pot.shape                # measure it and report problems
 ```
 
-- **`--bake`** leaves every `displace` out of the mesh and draws it into a normal map inside
-  the `.glb` instead. The model looks the same from the front with a fraction of the faces.
-  The map is worked out from the shape's own maths; there is no high-poly mesh and no cage.
+- **`--bake`** builds a lighter mesh and a normal map to go with it, both inside the `.glb`.
+  Each `displace` still moves the mesh's vertices, so the outline is right, but its `refine`
+  is left out. The map carries the detail the lighter mesh can't show. It is worked out from
+  the shape's own maths: there is no high-poly mesh and no cage. `--refine K` keeps K levels
+  of the refine in the mesh, for a closer outline.
 - **`page`** writes one HTML file with the sliders, an editor for the source, and an OBJ
   download. It rebuilds the model in the browser as you drag or type. The page loads three.js
   and Manifold from the jsdelivr CDN, so the browser needs an internet connection to load them.
@@ -147,8 +149,7 @@ What it does not do yet:
 - **`bevel` lines are not built** by this package or the live page. Use `round` and `chamfer`
   in profiles instead; those are built everywhere.
 - **Normal maps only.** `--bake` makes a normal map from `displace`. There are no colour,
-  roughness or occlusion maps yet: parts get a plain colour. A normal map doesn't change the
-  outline, so large displacements should stay geometry.
+  roughness or occlusion maps yet: parts get a plain colour.
 - **Round surfaces stretch in the UV layout.** Flat and straight-walled surfaces keep their
   real proportions. A ball or a strongly tapered wall is laid out as a rectangle, so a texture
   looks uneven there. `codeshapes build` reports the stretch.

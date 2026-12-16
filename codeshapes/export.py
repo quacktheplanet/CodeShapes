@@ -41,6 +41,7 @@ class Mesh:
         self.notes = list(notes)            # [(severity, message)] from the booleans
         self._parts = parts                 # what it was built from, for `textured()`
         self._textured = None
+        self._before = None                 # where each textured() point was before displacing
         self._atlas = None
 
     def triangles(self):
@@ -58,16 +59,18 @@ class Mesh:
             if self._parts is None:
                 raise ExprError("this mesh wasn't made by export.build, so its UVs aren't known")
             if self.combined:
-                self._textured = csg.combine_textured(self._parts)
+                *self._textured, self._before = csg.combine_textured(self._parts, before=True)
+                self._textured = tuple(self._textured)
             else:
-                points, uvs, tris, owner, start = [], [], [], [], 0
+                points, uvs, tris, owner, before, start = [], [], [], [], [], 0
                 for k, part in enumerate(self._parts):
                     props, t, _from, _to = csg.textured(part)
-                    points.append(props[:, :3]); uvs.append(props[:, 3:5])
+                    points.append(props[:, :3]); uvs.append(props[:, 3:5]); before.append(props[:, 5:8])
                     tris.append(t.astype(np.int64) + start); owner += [k] * len(t)
                     start += len(props)
                 self._textured = (np.vstack(points).astype(np.float64), np.vstack(uvs).astype(np.float64),
                                   np.vstack(tris), np.asarray(owner, np.int64))
+                self._before = np.vstack(before).astype(np.float64)
         return self._textured
 
     def atlas(self, margin=0.01):
@@ -82,13 +85,14 @@ class Mesh:
         return f"Mesh({len(self.verts)} verts, {len(self.polys)} faces, {len(self.part_names)} parts)"
 
 
-def build(shape, values=None, displace="geometry"):
+def build(shape, values=None, displace="geometry", refine=0):
     """The shape at these slider values, as one Mesh. Raises ExprError (CsgError for a boolean
     that can't be done) worded for whoever wrote the shape.
 
-    displace="map" leaves every `displace` out of the geometry, ready for `bake_normal_map`
-    to draw it into a texture instead: the same look with far fewer faces."""
-    parts = [p for p in shape.build_parts(values, displace=displace) if not p.solid.empty]
+    displace="map" builds a light version for `bake_normal_map`: every `displace` still moves
+    the vertices, so the outline is right, but its `refine` is cut down to `refine` (none by
+    default). The normal map then carries what the faces are too coarse to show."""
+    parts = [p for p in shape.build_parts(values, displace=displace, refine=refine) if not p.solid.empty]
     names = [p.name for p in parts]
     if any(p.mode != "add" for p in parts):
         result = csg.combine(parts)
@@ -249,13 +253,14 @@ def atlas(points, uvs, tris, owner, margin=0.01):
     and the charts are packed into the 0 to 1 square without overlapping, `margin` (a share of
     the square) apart. Vertices are repeated where two charts met at one.
 
-    info: charts, texels_per_metre (how many square widths one metre covers), fill (the share
-    of the square in use) and stretch (how far edge lengths in UV are from the real ones, as
+    info: charts, texels_per_metre (how many square widths one metre covers), from (which of
+    the vertices given each new vertex is), fill (the share of the square in use) and stretch (how far edge lengths in UV are from the real ones, as
     a root-mean-square share: 0 is none)."""
     chart = _charts(tris, owner)
     count = int(chart.max()) + 1 if len(chart) else 0
     if not count:
-        return points, uvs, tris, owner, {"charts": 0, "texels_per_metre": 0.0, "fill": 0.0, "stretch": 0.0}
+        return points, uvs, tris, owner, {"charts": 0, "texels_per_metre": 0.0, "fill": 0.0, "stretch": 0.0,
+                                           "from": np.arange(len(points))}
     pieces = []                                   # (its triangles, their points, local triangles, flat UVs)
     error = weight = 0.0
     for c in range(count):
@@ -272,13 +277,13 @@ def atlas(points, uvs, tris, owner, margin=0.01):
         weight += float((real ** 2).sum())
         if np.ptp(flat[:, 1]) > np.ptp(flat[:, 0]):             # lay every chart on its side
             flat = flat[:, ::-1]
-        pieces.append((mine, p, local, flat - flat.min(axis=0)))
+        pieces.append((mine, used, local, flat - flat.min(axis=0)))
     span = math.sqrt(sum(float(np.prod(f.max(axis=0))) for _m, _p, _l, f in pieces)) or 1.0
     cut = []                                      # a strip longer than the square is cut into lengths
-    for mine, p, local, flat in pieces:
+    for mine, came, local, flat in pieces:
         lengths = int(math.ceil(float(flat[:, 0].max()) / span - 1e-9))
         if lengths <= 1:
-            cut.append((mine, p, local, flat))
+            cut.append((mine, came, local, flat))
             continue
         middle = flat[local][:, :, 0].mean(axis=1)
         which = np.minimum((middle / (float(flat[:, 0].max()) / lengths)).astype(int), lengths - 1)
@@ -287,19 +292,20 @@ def atlas(points, uvs, tris, owner, margin=0.01):
             if not len(rows):
                 continue
             used, again = np.unique(local[rows], return_inverse=True)
-            cut.append((mine[rows], p[used], again.reshape(-1, 3), flat[used] - flat[used].min(axis=0)))
+            cut.append((mine[rows], came[used], again.reshape(-1, 3), flat[used] - flat[used].min(axis=0)))
     boxes = [(float(f[:, 0].max()), float(f[:, 1].max())) for _m, _p, _l, f in cut]
     spots, side = _pack(boxes, margin * span)
-    new_points, new_uvs, new_tris, start = [], [], np.zeros_like(tris), 0
-    for (mine, p, local, flat), (x, y) in zip(cut, spots):
+    source, new_uvs, new_tris, start = [], [], np.zeros_like(tris), 0
+    for (mine, came, local, flat), (x, y) in zip(cut, spots):
         new_tris[mine] = local + start
-        new_points.append(p)
+        source.append(came)
         new_uvs.append((flat + (x, y)) / side)
-        start += len(p)
-    info = {"charts": len(cut), "texels_per_metre": 1.0 / side,
+        start += len(came)
+    source = np.concatenate(source)
+    info = {"charts": len(cut), "texels_per_metre": 1.0 / side, "from": source,
             "fill": sum(w * h for w, h in boxes) / (side * side),
             "stretch": math.sqrt(error / weight) if weight else 0.0}
-    return np.vstack(new_points), np.vstack(new_uvs), new_tris, owner, info
+    return points[source], np.vstack(new_uvs), new_tris, owner, info
 
 
 # ---- a normal map from the code ----------------------------------------------------------
@@ -349,8 +355,10 @@ def _height(mesh, who, points):
 
 
 def bake_normal_map(mesh, size=1024, spread=4):
-    """A tangent-space normal map, (size, size, 3) uint8, of every `displace` the mesh left
-    out of its geometry (build it with displace="map"). It is drawn in the mesh's `atlas()`
+    """A tangent-space normal map, (size, size, 3) uint8, of what a light mesh (built with
+    displace="map") is too coarse to show of its `displace` commands. The mesh's vertices are
+    already displaced, so the outline is right; the map makes up the difference between the
+    mesh's own shading and the surface the code means. It is drawn in the mesh's `atlas()`
     layout, for the tangents `tangents()` gives, which is what `gltf_bytes` writes.
     `spread` texels of each chart's edge colour are painted past the edge, so filtering
     doesn't pull in the background."""
@@ -388,20 +396,32 @@ def bake_normal_map(mesh, size=1024, spread=4):
         rows, cols, which = np.concatenate(rows), np.concatenate(cols), np.concatenate(which)
         weights = np.concatenate(weights)[:, :, None]
         unit = lambda v: v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-30)
-        p = (points[tris[which]] * weights).sum(axis=1)
         n = unit((normals[which] * weights).sum(axis=1))
         t = (tangent[which][:, :, :3] * weights).sum(axis=1)
         t = unit(t - n * (n * t).sum(axis=1, keepdims=True))
         b = np.cross(n, t) * tangent[which][:, 0, 3:4]
+        # The surface the code means: each point of the mesh before displacing, moved along the
+        # normal there by the height at that point. Its normal leans against the height's slope.
+        before = mesh._before[info["from"]]
+        before_normals = smooth_normals(before, tris)
+        q = (before[tris[which]] * weights).sum(axis=1)
+        n0 = unit((before_normals[which] * weights).sum(axis=1))
+        side_a = unit(np.cross(n0, np.where(np.abs(n0[:, :1]) < 0.9, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])))
+        side_b = np.cross(n0, side_a)
         step = 0.5 / (info["texels_per_metre"] * size)                 # half a texel, in metres
-        slope_t, slope_b = np.zeros(len(p)), np.zeros(len(p))
+        meant = n0.copy()
         for who in sorted(set(owner[which].tolist())):
             if not mesh._parts[who].detail:
                 continue
             m = owner[which] == who
-            slope_t[m] = (_height(mesh, who, p[m] + step * t[m]) - _height(mesh, who, p[m] - step * t[m])) / (2 * step)
-            slope_b[m] = (_height(mesh, who, p[m] + step * b[m]) - _height(mesh, who, p[m] - step * b[m])) / (2 * step)
-        bent = unit(np.stack([-slope_t, -slope_b, np.ones(len(p))], axis=1))
+            da = (_height(mesh, who, q[m] + step * side_a[m]) - _height(mesh, who, q[m] - step * side_a[m])) / (2 * step)
+            db = (_height(mesh, who, q[m] + step * side_b[m]) - _height(mesh, who, q[m] - step * side_b[m])) / (2 * step)
+            meant[m] = unit(n0[m] - da[:, None] * side_a[m] - db[:, None] * side_b[m])
+        # ...written down as seen from the mesh that is there: its own normal, and the texture's
+        # two directions. Where the mesh already leans the right way, the map has little to add.
+        bent = np.stack([(meant * t).sum(axis=1), (meant * b).sum(axis=1), (meant * n).sum(axis=1)], axis=1)
+        bent[:, 2] = np.maximum(bent[:, 2], 0.05)
+        bent = unit(bent)
         image[rows, cols] = np.clip(np.round((bent * 0.5 + 0.5) * 255), 0, 255).astype(np.uint8)
         done[rows, cols] = True
     for _ in range(int(spread)):                                        # grow each chart by a texel

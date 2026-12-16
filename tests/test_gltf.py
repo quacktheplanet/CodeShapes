@@ -201,8 +201,17 @@ part plate
 def test_bake():
     shape = parse(PLATE)
     full, low = export.build(shape), export.build(shape, displace="map")
-    check(len(low.polys) == 6 and len(full.polys) > 1000 and low.verts[:, 2].max() < 0.0101 < full.verts[:, 2].max(),
-          "displace=\"map\" leaves the displacement and its refine out of the geometry: a plain box")
+    part = shape.build_parts(displace="map")[0]
+    check(len(low.polys) == 6 and len(full.polys) > 1000 and len(part.detail) == 1 and len(part.base.verts) == len(part.solid.verts)
+          and float(np.abs(part.solid.verts - part.base.verts).max()) > 1e-4,
+          "displace=\"map\" builds a light mesh: the vertices are displaced, the refine is left out, "
+          "and the surface before displacing is remembered")
+    kept = shape.build_parts(displace="map", refine=2)[0]
+    check(len(kept.solid.polygons()) == 6 * 16 and len(kept.base.verts) == len(kept.solid.verts),
+          "refine=2 keeps two levels of the refine in the mesh")
+    moved = parse(PLATE + "  translate z 0.1\n").build_parts(displace="map")[0]
+    check(not moved.detail and moved.base is None and len(moved.solid.polygons()) > 1000,
+          "a part that is moved after its displace can't be followed, so it is built in full")
     size = 512
     image = export.bake_normal_map(low, size)
     points, uvs, tris, owner, info = low.atlas()

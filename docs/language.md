@@ -131,8 +131,8 @@ part stone
 - `displace amount [refine k]`: each vertex moves along its normal (the faces around it, weighted
   by their corner angle) by maths of `x, y, z`. Positive is outward. `refine k` (0 to 6) splits every
   face k times first (simple subdivision: the shape doesn't change), so there is something to move.
-  When exporting glTF, `--bake` draws the displacement into a normal map instead of moving
-  vertices (and skips `refine`).
+  When exporting glTF, `--bake` skips the `refine` and puts the detail the mesh then can't
+  show into a normal map.
 - `distance(name)` in that maths: how far the vertex is from the part called `name`, which must be
   written above (the part as built: before its bevels, before booleans). Not signed: inside
   counts as distance to the surface.

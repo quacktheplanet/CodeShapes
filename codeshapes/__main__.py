@@ -63,14 +63,14 @@ def cmd_build(args):
         if not out.lower().endswith(".glb") or args.uv != "atlas":
             raise ExprError("--bake draws a normal map into a .glb file's own UV layout: "
                             "write to a .glb and leave --uv out")
-        mesh = export.build(shape, slider_values(shape, args.set), displace="map")
+        mesh = export.build(shape, slider_values(shape, args.set), displace="map", refine=args.refine)
         picture = export.bake_normal_map(mesh, args.bake)
     else:
         mesh = export.build(shape, slider_values(shape, args.set))
     unit = export.write(mesh, out, args.scale, uv=args.uv, normal_map=picture)
     print(_mesh_line(mesh))
     if picture is not None:
-        print(f"normal map: {args.bake} x {args.bake}, every `displace` drawn into it instead of built")
+        print(f"normal map: {args.bake} x {args.bake}, carrying what the lighter mesh can't show of each `displace`")
     if out.lower().endswith(".glb") and args.uv == "atlas":
         info = mesh.atlas()[4]
         print(f"UVs: {info['charts']} charts in one layout, {info['fill'] * 100:.0f}% of the square used, "
@@ -129,8 +129,12 @@ def main(argv=None):
                    help="for .glb: one UV layout for the whole shape (atlas, the default), or every "
                         "surface filling the whole UV square (surface)")
     b.add_argument("--bake", type=int, nargs="?", const=1024, default=0, metavar="SIZE",
-                   help="for .glb: leave every `displace` out of the mesh and bake it into a normal "
-                        "map SIZE texels across instead (1024 if no size is given)")
+                   help="for .glb: build a lighter mesh (each `displace` without its `refine`) and bake "
+                        "the detail it can't show into a normal map SIZE texels across (1024 if no "
+                        "size is given)")
+    b.add_argument("--refine", type=int, default=0, metavar="K",
+                   help="with --bake: keep up to K levels of a displace's `refine` in the mesh, for a "
+                        "closer outline at the cost of more faces (default 0)")
     b.set_defaults(run=cmd_build)
 
     p = sub.add_parser("page", help="write a live web page with sliders and an editor")

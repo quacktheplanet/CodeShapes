@@ -32,10 +32,12 @@ These are the steps proposed in [design.md](design.md), in order.
    to its real size, packed without overlap, and its stretch measured. *Still to do:* relax or
    split the surfaces that stretch (balls, strongly tapered walls), write tangents, and let a
    shape state its texture resolution.
-3. **Baking from code.** *Started:* `codeshapes build --bake` draws every `displace` into a
-   normal map from the shape's own maths, with no high-poly mesh and no cage, for any shape,
-   booleans included. *Still to do:* height and occlusion maps; a rule that decides by size
-   which detail stays geometry and which goes to the map; rounds and bevels as map detail.
+3. **Baking from code.** *Started:* `codeshapes build --bake` makes a light mesh and a normal
+   map from the shape's own maths, with no high-poly mesh and no cage, for any shape, booleans
+   included. The mesh keeps each `displace` on its vertices, so the outline is right, and the
+   map carries the rest. *Still to do:* height and occlusion maps; choosing the mesh's detail
+   from a tolerance instead of a `--refine` number; rounds and bevels as map detail; parts
+   that are moved or copied after their displace (they are built in full today).
 4. **Materials as code.** Colour and roughness as functions of position.
 5. **Hand-made meshes as parts.** Import a mesh, then cut, drape and displace against it.
 6. **One compiled core.** A single implementation that runs natively and in the browser,
