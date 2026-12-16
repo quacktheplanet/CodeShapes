@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.11.0 (December 2026)
 
+- **Bevels can pick by `cap` and by names given with `as`**, in the package and on the live
+  page. These were built only by the Blender host before; elsewhere such a bevel was left off
+  with a note. A named edge is found by where it is: the pieces of it still there after the
+  booleans, with both faces from the part that named it. A rim that a cut leaves across a
+  named edge is not picked, and a named edge that is cut away entirely picks nothing.
+- The browser build now carries named edges through every operation, as the package does.
+  The two are compared edge for edge in 50 test builds.
+- The playground is live at https://quacktheplanet.github.io/CodeShapes/ and the README links to it.
 - A workflow builds the playground (every example on one live page) whenever the package or
   the examples change, and publishes it with GitHub Pages once Pages is turned on for the
   repository (Settings, Pages, Source: GitHub Actions). Until then it builds the page and says

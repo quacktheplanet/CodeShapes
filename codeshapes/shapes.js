@@ -719,14 +719,22 @@ class Path {
 
 // A mesh: verts as flat xyz, quads (4 per face), tris (3 per face) and n-gons (flat ends),
 // kept apart like the Python so the polygon order — quads, triangles, n-gons — is the same.
-// `tagNames` are the edge names it carries (for checking a part's own bevels).
+// `tags` are the named edge sets it carries, {name: [[a, b], ...]} with a < b: the loops traced
+// by profile points given a name with `as`, and `cap` for the outlines of flat ends. A bevel
+// can pick by them (solids.Solid.tags).
 class Solid {
-  constructor(verts, quads, tris, ngons, tagNames) {
+  constructor(verts, quads, tris, ngons, tags) {
     this.verts = f32(Float64Array.from(verts));
     this.quads = Int32Array.from(quads || []);
     this.tris = Int32Array.from(tris || []);
     this.ngons = (ngons || []).map((g) => Int32Array.from(g));
-    this.tagNames = new Set(tagNames || []);
+    this.tags = new Map();
+    if (tags instanceof Map) for (const [name, pairs] of tags) this.tags.set(name, pairs.map((e) => [e[0], e[1]]));
+  }
+  get tagNames() { return new Set(this.tags.keys()); }
+  addTag(name, pairs) {
+    if (!this.tags.has(name)) this.tags.set(name, []);
+    for (const [a, b] of pairs) this.tags.get(name).push(a < b ? [a, b] : [b, a]);
   }
   get empty() { return this.quads.length === 0 && this.tris.length === 0 && this.ngons.length === 0; }
   get faceCount() { return this.quads.length / 4 + this.tris.length / 3 + this.ngons.length; }
@@ -809,7 +817,19 @@ function stitch(rings, count, closeRings, closeProfile) {
   }
   return quads;
 }
-function namesTraced(names) { return names.filter(Boolean); }
+// the edge loops traced by named profile points: column j of every ring to the next (solids._stitch)
+function namesTraced(names, rings, count, closeRings) {
+  const tags = new Map(), ringPairs = closeRings ? rings : rings - 1;
+  names.forEach((name, j) => {
+    if (!name) return;
+    if (!tags.has(name)) tags.set(name, []);
+    for (let r = 0; r < ringPairs; r++) {
+      const a = r * count + j, b = ((r + 1) % rings) * count + j;
+      tags.get(name).push(a < b ? [a, b] : [b, a]);
+    }
+  });
+  return tags;
+}
 
 function addPolygon(solid, ring) {
   if (ring.length < 3) return;
@@ -820,7 +840,7 @@ function addPolygon(solid, ring) {
 function addCap(solid, ring, reverse) {
   if (ring.length < 3) return;
   addPolygon(solid, reverse ? ring.slice().reverse() : ring);
-  solid.tagNames.add("cap");
+  solid.addTag("cap", ring.map((v, i) => [v, ring[(i + 1) % ring.length]]));
 }
 function addEndCaps(solid, rings, count) {
   addCap(solid, range(count), false);
@@ -860,7 +880,7 @@ function reversed(flat, size) {
 }
 function flipped(solid) {
   return new Solid(solid.verts, reversed(solid.quads, 4), reversed(solid.tris, 3),
-                   solid.ngons.map((g) => Array.from(g).reverse()), solid.tagNames);
+                   solid.ngons.map((g) => Array.from(g).reverse()), solid.tags);
 }
 // faces point outward (signed volume above zero); an open part faces away from the origin on
 // balance by the same rule, and an open surface is wound along u x v instead (solids.orient_outward)
@@ -895,8 +915,17 @@ function weld(solid, remap) {
   used.forEach((v, k) => { compact[v] = k; });
   const verts = new Float64Array(used.length * 3);
   used.forEach((v, k) => { verts[3 * k] = solid.verts[3 * v]; verts[3 * k + 1] = solid.verts[3 * v + 1]; verts[3 * k + 2] = solid.verts[3 * v + 2]; });
+  const tags = new Map();
+  for (const [name, pairs] of solid.tags) {
+    const kept = [];
+    for (const [a0, b0] of pairs) {
+      const a = remap[a0], b = remap[b0];
+      if (a !== b && compact[a] >= 0 && compact[b] >= 0) kept.push(compact[a] < compact[b] ? [compact[a], compact[b]] : [compact[b], compact[a]]);
+    }
+    tags.set(name, kept);
+  }
   return new Solid(verts, quads.flat().map((v) => compact[v]), tris.flat().map((v) => compact[v]),
-                   ngons.map((g) => g.map((v) => compact[v])), solid.tagNames);
+                   ngons.map((g) => g.map((v) => compact[v])), tags);
 }
 
 function cumulative(points) {
@@ -922,7 +951,7 @@ function revolve(profile, segments = 48, degrees = 360, axis = "z", cap = true) 
       raw[o] = points[j][0] * ca; raw[o + 1] = points[j][0] * sa; raw[o + 2] = points[j][1];
     }
   }
-  let solid = new Solid(orient(raw, axis), stitch(rings, n, full, profile.closed), [], [], namesTraced(names));
+  let solid = new Solid(orient(raw, axis), stitch(rings, n, full, profile.closed), [], [], namesTraced(names, rings, n, full));
   if (cap && !profile.closed && !full) {
     addCap(solid, range(n), false);
     addCap(solid, range(n, (rings - 1) * n), true);
@@ -1085,7 +1114,17 @@ function subdivide(solid, levels) {
       const m = poly.map((a, i) => mid(a, poly[(i + 1) % n]));
       for (let i = 0; i < n; i++) quads.push(poly[i], m[i], centre, m[(i + n - 1) % n]);
     }
-    solid = new Solid(verts, quads, [], [], solid.tagNames);
+    const tags = new Map();
+    for (const [name, pairs] of solid.tags) {
+      const split = [];
+      for (const [a, b] of pairs) {
+        const m = mids.get(a < b ? a + "," + b : b + "," + a);
+        if (m === undefined) continue;
+        split.push([Math.min(a, m), Math.max(a, m)], [Math.min(b, m), Math.max(b, m)]);
+      }
+      tags.set(name, split);
+    }
+    solid = new Solid(verts, quads, [], [], tags);
   }
   return solid;
 }
@@ -1264,7 +1303,7 @@ function relaxSolid(solid, pos, named, scope, line) {
   // keep size: half a step in, then the same half step back out (solids.relax, KEEP_STEP)
   const stepped = (v, by) => { const e = evened(v); for (let i = 0; i < e.length; i++) e[i] = v[i] + by * (e[i] - v[i]); return e; };
   for (let r = 0; r < rounds; r++) v = keep ? stepped(stepped(v, 0.5), -0.5) : evened(v);
-  return new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tagNames);
+  return new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tags);
 }
 // the highest face of `solid` straight above or below each point, or -Infinity (solids.tops)
 function tops(verts, solid) {
@@ -1341,7 +1380,7 @@ function drapeSolid(solid, named, scope, others, line) {
     z = next;
   }
   for (let i = 0; i < n; i++) v[3 * i + 2] = z[i];
-  return new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tagNames);
+  return new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tags);
 }
 function displaceMaths(text, others, line) {
   const needed = [];
@@ -1369,7 +1408,7 @@ function displaceSolid(solid, pos, named, scope, others, line) {
     if (!isFinite(amounts[i])) throw new ExprError("displace produced values that are not finite — check the maths");
     for (let k = 0; k < 3; k++) moved[3 * i + k] = v[3 * i + k] + normals[3 * i + k] * amounts[i];
   }
-  const out = new Solid(moved, solid.quads, solid.tris, solid.ngons, solid.tagNames);
+  const out = new Solid(moved, solid.quads, solid.tris, solid.ngons, solid.tags);
   return out;
 }
 
@@ -1421,7 +1460,7 @@ function extrude(profile, depth = 1, steps = 1, axis = "z", cap = true, taper = 
     checkSize(rings.length, n);
     const raw = new Float64Array(rings.length * n * 3);
     rings.forEach(([z, ring], r) => ring.forEach((p, j) => { const o = 3 * (r * n + j); raw[o] = p[0]; raw[o + 1] = p[1]; raw[o + 2] = z; }));
-    const solid = new Solid(orient(raw, axis), stitch(rings.length, n, false, true), [], [], namesTraced(names));
+    const solid = new Solid(orient(raw, axis), stitch(rings.length, n, false, true), [], [], namesTraced(names, rings.length, n, false));
     if (cap) { addCap(solid, range(n), false); addCap(solid, range(n, (rings.length - 1) * n), true); }
     return orientOutward(solid);
   }
@@ -1435,7 +1474,7 @@ function extrude(profile, depth = 1, steps = 1, axis = "z", cap = true, taper = 
       raw[o] = points[j][0] * s; raw[o + 1] = points[j][1] * s; raw[o + 2] = t[r] * depth;
     }
   }
-  let solid = new Solid(orient(raw, axis), stitch(rings, n, false, profile.closed), [], [], namesTraced(names));
+  let solid = new Solid(orient(raw, axis), stitch(rings, n, false, profile.closed), [], [], namesTraced(names, rings, n, false));
   if (cap && profile.closed) addEndCaps(solid, rings, n);
   if (Math.abs(taper) < 1e-12) {
     const last = (rings - 1) * n, remap = Int32Array.from(range(solid.verts.length / 3));
@@ -1517,7 +1556,7 @@ function sweep(profile, path, twist = 0, scaleEnd = 1, cap = true) {
       for (let k = 0; k < 3; k++) raw[o + k] = spine[r][k] + rx * normal[r][k] + ry * binormal[r][k];
     }
   }
-  const solid = new Solid(raw, stitch(rings, n, loop, profile.closed), [], [], namesTraced(names));
+  const solid = new Solid(raw, stitch(rings, n, loop, profile.closed), [], [], namesTraced(names, rings, n, loop));
   if (cap && profile.closed && !loop) addEndCaps(solid, rings, n);
   return orientOutward(solid);
 }
@@ -1662,17 +1701,20 @@ function shell(profile, thickness) {
 function join(solids) {
   solids = solids.filter((s) => s && !s.empty);
   if (!solids.length) return new Solid([], [], [], [], []);
-  const verts = [], quads = [], tris = [], ngons = [], names = new Set();
+  const verts = [], quads = [], tris = [], ngons = [], tags = new Map();
   let offset = 0;
   for (const s of solids) {
     for (const v of s.verts) verts.push(v);
     for (const q of s.quads) quads.push(q + offset);
     for (const t of s.tris) tris.push(t + offset);
     for (const g of s.ngons) ngons.push(Array.from(g, (v) => v + offset));
-    for (const nm of s.tagNames) names.add(nm);
+    for (const [name, pairs] of s.tags) {
+      if (!tags.has(name)) tags.set(name, []);
+      for (const [a, b] of pairs) tags.get(name).push([a + offset, b + offset]);
+    }
     offset += s.verts.length / 3;
   }
-  return new Solid(verts, quads, tris, ngons, names);
+  return new Solid(verts, quads, tris, ngons, tags);
 }
 
 function transform(solid, move = [0, 0, 0], rotate = [0, 0, 0], scale = [1, 1, 1]) {
@@ -1685,7 +1727,7 @@ function transform(solid, move = [0, 0, 0], rotate = [0, 0, 0], scale = [1, 1, 1
     for (let i = 0; i < v.length; i += 3) { const x = v[i + a], y = v[i + b]; v[i + a] = x * c - y * s; v[i + b] = x * s + y * c; }
   });
   for (let i = 0; i < v.length; i += 3) for (let k = 0; k < 3; k++) v[i + k] += move[k];
-  const out = new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tagNames);
+  const out = new Solid(v, solid.quads, solid.tris, solid.ngons, solid.tags);
   return scale[0] * scale[1] * scale[2] < 0 ? flipped(out) : out;
 }
 
@@ -2410,7 +2452,35 @@ function bevelEdges(points, tris, owner) {
   return edges;
 }
 
-function bevelPick(edges, names, angle, parts) {
+// which of the edges still in `keep` lie along an edge a part carries under `name` (bevel.on_named):
+// both ends on one of the named edges, and both faces from the part that named it
+function bevelOnNamed(points, edges, keep, name, parts) {
+  const out = edges.map(() => false);
+  let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (const p of points) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
+  const reach = 1e-6 * (Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) || 1);
+  parts.forEach((part, index) => {
+    const pairs = part.solid.tags.get(name);
+    if (!pairs || !pairs.length || (name === "cap" && part.mode !== "add")) return;
+    const v = part.solid.verts, segs = pairs.map(([a, b]) => {
+      const s = [v[3 * a], v[3 * a + 1], v[3 * a + 2]], run = [v[3 * b] - s[0], v[3 * b + 1] - s[1], v[3 * b + 2] - s[2]];
+      return { s, run, len2: Math.max(v3.dot(run, run), 1e-300) };
+    });
+    const away = (p, g) => {
+      const t = Math.min(1, Math.max(0, v3.dot(v3.sub(p, g.s), g.run) / g.len2));
+      const gap = v3.sub(p, v3.add(g.s, v3.mul(g.run, t)));
+      return Math.sqrt(v3.dot(gap, gap));
+    };
+    edges.forEach((e, i) => {
+      if (!keep[i] || out[i] || e.o1 !== index || e.o2 !== index) return;
+      const a = points[e.a], b = points[e.b];
+      out[i] = segs.some((g) => away(a, g) <= reach && away(b, g) <= reach);
+    });
+  });
+  return out;
+}
+
+function bevelPick(edges, names, angle, parts, points) {
   const cos10 = Math.cos(10 * Math.PI / 180), sin10 = Math.sin(10 * Math.PI / 180);
   const cuts = (o) => o >= 0 && o < parts.length && parts[o].mode !== "add";
   const byName = {};
@@ -2427,9 +2497,12 @@ function bevelPick(edges, names, angle, parts) {
     else if (name === "concave") test = (e) => !e.convex;
     else if (name === "cut" || name === "join") test = (e) => e.o1 !== e.o2 && ((cuts(e.o1) || cuts(e.o2)) === (name === "cut"));
     else if (Object.prototype.hasOwnProperty.call(byName, name)) test = (e) => byName[name].includes(e.o1) || byName[name].includes(e.o2);
-    else if (name === "cap") throw new NotBuiltYet(`bevel ${name}: picking edges by \`${name}\` is not built yet`);
-    else throw new NotBuiltYet(`bevel ${name}: picking edges by an \`as\` name is not built yet`);
-    keep = keep.map((k, i) => k && test(edges[i]));
+    else {                                         // `cap`, or a name given with `as`
+      if (!points) throw new NotBuiltYet(`bevel ${name}: picking edges by name needs the mesh's points`);
+      const on = bevelOnNamed(points, edges, keep, name, parts);
+      test = (e, i) => on[i];
+    }
+    keep = keep.map((k, i) => k && test(edges[i], i));
   }
   return keep;
 }
@@ -2464,7 +2537,7 @@ function bevelBar(section, start, end) {
 // the bars for one bevel: [{points, tris, part, convex}]
 function bevelBars(points, tris, owner, spec, parts, extent) {
   const edges = bevelEdges(points, tris, owner);
-  const keep = bevelPick(edges, spec.select, spec.angle ?? 30, parts);
+  const keep = bevelPick(edges, spec.select, spec.angle ?? 30, parts, points);
   const chosen = edges.map((e, i) => i).filter((i) => keep[i]);
   const width = Number(spec.width), segments = Math.max(1, Math.trunc(spec.segments ?? 2));
   if (!(width > 0) || !chosen.length) return [];

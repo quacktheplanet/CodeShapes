@@ -49,10 +49,14 @@ These are the steps proposed in [design.md](design.md), in order.
 
 ### Bevels
 
-- **Bevels are partial.** The Python package and the browser build both build `bevel`, picking
-  edges by angle, direction, part, `cut` and `join`. Still to do: picking by `cap` and by `as`
-  names (they need step 1 above); a rounded patch where three bevelled edges meet; and one UV
-  chart per bevelled run instead of one per edge.
+- **Bevels.** The Python package and the browser build both build `bevel`, picking edges by
+  every name in the language. Names given with `as`, and `cap`, are found by where the named
+  edge is after the booleans, which is enough for bevels; step 1 above would carry them as
+  data instead. Still to do: a rounded patch where three bevelled edges meet, and one UV chart
+  per bevelled run instead of one per edge.
+- **A closed outline revolved part of the way round has no end faces**, so it is not a closed
+  solid and can't be cut. Capping it changes the kernel, the browser build and the node
+  converter together.
 
 ### Cloth and growth
 

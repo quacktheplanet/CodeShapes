@@ -113,11 +113,33 @@ def test_picking():
     count = lambda *names: int(bevel.pick(edges, list(names), 30.0, parts).sum())
     check(count("cut") == 8 and count("join") == 0 and count("hole") == 12 and count("hole", "vertical") == 4,
           "cut picks the 8 rim edges a square hole left; the hole's name also picks its 4 walls' corners")
-    for source, word in ((BOX + "finish\n  bevel cap 0.002\n", "`cap`"),
-                         (BOX.replace("line 0.1, 0\n", "line 0.1, 0   as lip\n") + "finish\n  bevel lip 0.002\n", "an `as` name")):
-        result = built(source)
-        check(abs(cm3(result) - 240) < 1e-4 and any("not built yet" in m and "line" in m for _s, m in result.notes),
-              f"picking by {word} isn't built yet: that bevel is left off, with a note naming the line")
+    # names: `cap`, and names given with `as`. Chamfers of 2 mm: a strip of 0.5 x 2 x 2 mm2 a metre.
+    named = BOX.replace("line 0.1, 0.06\n", "line 0.1, 0.06   as back\n")
+    slot = ("part slot subtract\n  profile\n    move 0.09, 0.03\n    line 0.2, 0.03\n    line 0.2, 0.2\n    line 0.09, 0.2\n"
+            "    close\n  extrude 0.1\n  translate z -0.03\n")
+    hole = ("part hole subtract\n  profile\n    move 0.03, 0.02\n    line 0.05, 0.02\n    line 0.05, 0.04\n"
+            "    line 0.03, 0.04\n    close\n  extrude 0.1\n  translate z -0.03\n")
+    loss = lambda source, tail: cm3(built(source)) - cm3(built(source + tail))
+    capped = loss(BOX, "finish\n  bevel cap 0.002 segments 1\n")
+    check(abs(capped - (2 * 0.32 * 0.5 * 0.002 ** 2 - 8 * 0.002 ** 3 / 3) * 1e6) < 1e-4,
+          f"bevel cap: the outlines of both flat ends, 0.64 m of chamfer less the 8 corners where two overlap ({capped:.4f} cm3)")
+    check(abs(loss(named, "finish\n  bevel back 0.002 segments 1\n") - 0.08) < 1e-4,
+          "bevel back: the one upright edge the corner named `as back` traces, 4 cm of chamfer (0.08 cm3)")
+    check(abs(loss(named + hole, "finish\n  bevel back 0.002 segments 1\n") - 0.08) < 1e-4
+          and abs(loss(BOX + hole, "finish\n  bevel cap 0.002 segments 1\n") - capped) < 1e-4,
+          "a hole cut elsewhere changes neither: its rims are not the named edge, nor part of a cap's outline")
+    check(abs(loss(named + slot, "finish\n  bevel back 0.002 segments 1\n")) < 1e-9 and not built(named + slot + "finish\n  bevel back 0.002\n").notes,
+          "a slot that cuts the named edge away leaves nothing to bevel: the slot's own rims are not picked, and nothing is said")
+    check(abs(cm3(built(named + hole)) - cm3(built(named + "  bevel back 0.002 segments 1\n" + hole)) - 0.08) < 1e-4,
+          "a part's own bevel can pick by name too, before the booleans")
+    half = loss(named + slot.replace("move 0.09, 0.03", "move 0.09, 0.03").replace("extrude 0.1\n  translate z -0.03", "extrude 0.02\n  translate z 0.02"),
+                "finish\n  bevel back 0.002 segments 1\n")
+    check(abs(half - 0.04) < 1e-4, "a slot through the top half of the named edge leaves the bottom half, and that is bevelled (0.04 cm3)")
+    ring = ("part ring\n  profile\n    move 0.02, 0\n    line 0.05, 0\n    line 0.05, 0.01   as edge\n    line 0.02, 0.01\n"
+            "    close\n  revolve\n")
+    gone = loss(ring, "finish\n  bevel edge 0.002 segments 1\n")
+    check(abs(gone - 0.5 * 0.002 ** 2 * 2 * math.pi * (0.05 - 0.002 / 3) * 1e6) < 2e-3,
+          f"a named loop on a revolve: a 2 mm chamfer all the way round the outer top edge ({gone:.4f} cm3)")
 
 
 def test_examples():

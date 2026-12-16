@@ -634,6 +634,7 @@ ERRORS = {
 
 _checks = 0
 _failed = False
+_tagged = 0
 
 
 def check(cond, msg):
@@ -653,7 +654,9 @@ for (const [key, c] of Object.entries(cases)) {
   try {
     const t0 = process.hrtime.bigint();
     const s = CodeShapes.parse(c.source).build(c.values);
-    out[key] = { verts: Array.from(s.verts), polys: s.polygons(), ms: Number(process.hrtime.bigint() - t0) / 1e6 };
+    const tags = {};
+    for (const [name, pairs] of s.tags) tags[name] = pairs;
+    out[key] = { verts: Array.from(s.verts), polys: s.polygons(), tags, ms: Number(process.hrtime.bigint() - t0) / 1e6 };
   } catch (e) { out[key] = { error: String(e.message), kind: e.constructor.name }; }
 }
 fs.writeFileSync(process.argv[4], JSON.stringify(out));
@@ -714,6 +717,17 @@ def main():
         check(len(verts) == len(want.verts) and same_faces and err <= 2e-6 * scale,
               f"{key}: {len(verts)} verts, {len(py_polys)} faces, same order; largest difference "
               f"{err:.1e} ({mine['ms']:.1f} ms in js)")
+        # the named edges a bevel can pick by: the same names, each with the same edges
+        mine_tags = {name: sorted({(min(a, b), max(a, b)) for a, b in pairs}) for name, pairs in mine["tags"].items()}
+        want_tags = {name: sorted((int(a), int(b)) for a, b in pairs) for name, pairs in want.tags.items()}
+        named = sum(len(v) for v in want_tags.values())
+        if named or mine_tags:
+            global _tagged
+            _tagged += 1
+            if mine_tags != want_tags:
+                check(False, f"{key}: named edges differ: python {({k: len(v) for k, v in want_tags.items()})}, "
+                             f"js {({k: len(v) for k, v in mine_tags.items()})}")
+    check(_tagged >= 20, f"named edges (`as` names and `cap`) are the same edge for edge in python and js, in all {_tagged} builds that have any")
     csg_parity(node)
     print(("\nFAIL" if _failed else f"\nALL {_checks} CHECKS PASSED"), flush=True)
 
@@ -731,7 +745,11 @@ CSG_SOURCES = {
     "bevel: the rims a hole left, and the part's own bevel": _BOX + "  bevel bottom 0.003 segments 2\n" + _HOLE + "finish\n  bevel cut 0.001 segments 2\n",
     "bevel: picked by a part's name, with an angle": _BOX + _HOLE + "finish\n  bevel hole vertical 0.002 segments 3 angle 45\n",
     "bevel: every edge of the hole, inside corners and rims": _BOX + _HOLE + "finish\n  bevel hole 0.002 segments 3\n",
-    "bevel: a name that isn't built yet is left off": _BOX.replace("line 0.1, 0\\n", "line 0.1, 0  as lip\\n") + "finish\n  bevel cap 0.002\n  bevel convex 0.002 segments 1\n",
+    "bevel: the outlines of the flat ends (cap), then every outside corner": _BOX + "finish\n  bevel cap 0.002\n  bevel convex 0.001 segments 1\n",
+    "bevel: a named corner's edge (as), with a hole elsewhere": _BOX.replace("line 0.1, 0.06\n", "line 0.1, 0.06  as back\n") + _HOLE + "finish\n  bevel back 0.004 segments 3\n",
+    "bevel: a named loop on a revolve, bevelled by the part itself": "part ring\n  profile\n    move 0.02, 0\n    line 0.05, 0\n    line 0.05, 0.01   as edge\n    line 0.02, 0.01\n    close\n  revolve\n  bevel edge 0.002 segments 2\n",
+    "bevel: a part's own cap bevel, before a hole is cut": _BOX + "  bevel cap top 0.002 segments 2\n" + _HOLE,
+    "bevel: a name cut away by a slot picks nothing": _BOX.replace("line 0.1, 0.06\n", "line 0.1, 0.06  as back\n") + "part slot subtract\n  profile\n    move 0.09, 0.03\n    line 0.2, 0.03\n    line 0.2, 0.2\n    line 0.09, 0.2\n    close\n  extrude 0.1\n  translate z -0.03\nfinish\n  bevel back 0.002\n",
     "flanged fitting": """
 param flange_r 0.08 0.04 0.15
 param neck_r   0.035 0.02 0.06
