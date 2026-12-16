@@ -60,7 +60,6 @@ These are the steps proposed in [design.md](design.md), in order.
   cloth can't hang over an edge or fold. A real hanging cloth needs vertices that move in 3D,
   edge-length constraints and collision against the part. It can stay deterministic and
   slider-driven: n rounds, no timeline.
-- **Drape onto one part only.** It should take a list (`drape onto table, vase`).
 - **Drape only straight down.** An `along x|y|z` option would cover wraps and side drapes.
 - **Many rounds lift the whole cloth.** With nothing pulling down, a lot of rounds raise
   everything toward the top. A weak pull toward the starting height would give a natural
@@ -71,16 +70,14 @@ These are the steps proposed in [design.md](design.md), in order.
 - **Growing isn't built.** Candidates, best first: differential growth on a curve or surface
   (coral, lettuce); branching by space colonisation or an L-system; patterns that spread over a
   surface by distance.
-- **`relax` shrinks things.** A volume-keeping variant (alternating outward and inward rounds)
-  and an option to hold an open sheet's border still would help.
+- **`relax keep size` has no way to hold a border.** An option to hold an open sheet's edge
+  still would help.
 - **No animation over time.** Everything is a function of the sliders; there is no frame or
   time input yet.
 
 ### Distance
 
-- `distance()` isn't signed: inside reads the same as outside. A signed version would allow
-  blends and fillets where parts meet.
-- `distance()` only works inside `displace`. It would be useful in `relax` strength, surface
+- `distance()` and `signed_distance()` only work inside `displace`. It would be useful in `relax` strength, surface
   defs and profile maths.
 - `distance()` measures to the part before its booleans, not to the final result.
 - `nearest(part)` (the closest point, or its normal) would allow snapping and "grow toward"
@@ -98,8 +95,8 @@ These are the steps proposed in [design.md](design.md), in order.
   more than its default leaves it coarse, which is why the column example sets `along 24` by
   hand. The planner could also try each slider's ends and take the most.
 - **`detail` follows the finished size.** The tolerance is measured on the parts after
-  `displace`, `relax` and `drape`, so a finishing step that changes the size also changes the
-  counts upstream.
+  `displace` and `drape` (not `relax`), so a finishing step that changes the size also
+  changes the counts upstream.
 - **Distance and drape are slow on big meshes.** They check every triangle with a simple
   prune, which is fine to roughly 10,000 vertices against 5,000 triangles (0.1 to 0.3 s). A
   proper search tree would make both scale.

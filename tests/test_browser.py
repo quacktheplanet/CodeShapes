@@ -526,6 +526,54 @@ part cloth
   surface sheet around 48 along 48
   drape onto ball rounds stiff gap gap
 """, [{}, {"stiff": 0, "gap": 0.0}, {"stiff": 80, "gap": 0.01}]),
+    "finishing: signed distance, swelling outside a block and sinking inside it": ("""
+param bump 0.004 0 0.01
+param reach 0.02 0.004 0.05
+def ball(u, v) = (0.05 * sin(v * pi) * cos(u * tau), 0.05 * sin(v * pi) * sin(u * tau), 0.05 - 0.05 * cos(v * pi))
+part block
+  profile
+    move -0.07, -0.02
+    line 0.02, -0.02
+    line 0.02, 0.03
+    line -0.07, 0.03
+    close
+  extrude 0.06
+part rock
+  surface ball around 32 along 16
+  displace bump * clamp(signed_distance(block) / reach, -1, 1) + 0.0005 * distance(block) / reach
+""", [{}, {"bump": 0.01, "reach": 0.004}, {"bump": 0.0}]),
+    "finishing: relax that keeps the size": ("""
+param rounds 12 0 60
+param soft 1 0 1
+def ball(u, v) = (0.05 * sin(v * pi) * cos(u * tau), 0.05 * sin(v * pi) * sin(u * tau), -0.05 * cos(v * pi))
+def sheet(u, v) = (0.1 + u * 0.1, v * 0.1, 0.01 * sin(u * tau * 3) * sin(v * pi))
+part rock
+  surface ball around 32 along 16
+  displace 0.006 * noise(x * 200, y * 200, z * 200) - 0.003
+  relax rounds keep size
+part rag
+  surface sheet around 16 along 16
+  relax rounds strength soft * clamp(y / 0.1, 0, 1) keep size
+""", [{}, {"rounds": 60, "soft": 0.3}, {"rounds": 0}]),
+    "simulation: a cloth draped over a table and a ball on it": ("""
+param stiff 6 0 60
+param gap 0.001 0 0.01
+def ball(u, v) = (0.03 * sin(v * pi) * cos(u * tau), 0.03 * sin(v * pi) * sin(u * tau), 0.06 + 0.03 * cos(v * pi))
+def sheet(u, v) = (0.3 * (u - 0.5), 0.3 * (v - 0.5), 0.2)
+part table
+  profile
+    move -0.08, -0.08
+    line 0.08, -0.08
+    line 0.08, 0.08
+    line -0.08, 0.08
+    close
+  extrude 0.03
+part ball
+  surface ball around 24 along 12
+part cloth
+  surface sheet around 40 along 40
+  drape onto table, ball rounds stiff gap gap floor 0
+""", [{}, {"stiff": 0, "gap": 0.0}, {"stiff": 60, "gap": 0.01}]),
     "v3 classic detail rounds": ("""
 detail classic
 part tile
@@ -557,6 +605,10 @@ ERRORS = {
     "looks: roughness with nothing": "part a\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.1\n    close\n  extrude 0.1\n  roughness",
     "finishing: displace with no amount": "part a\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.1\n    close\n  extrude 0.1\n  displace",
     "finishing: distance to a part that isn't above": "part a\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.1\n    close\n  extrude 0.1\n  displace distance(b)",
+    "finishing: signed distance to an open sheet": "def sheet(u, v) = (u, v, 0)\npart a\n  surface sheet\npart b\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.1\n    close\n  extrude 0.1\n  displace signed_distance(a)",
+    "finishing: relax keeping something else": "part a\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.1\n    close\n  extrude 0.1\n  relax 3 keep volume",
+    "simulation: drape onto a name that isn't above": "def sheet(u, v) = (u, v, 0)\npart a\n  surface sheet\npart b\n  surface sheet\n  drape onto a, c",
+    "simulation: drape onto nothing": "def sheet(u, v) = (u, v, 0)\npart a\n  surface sheet\npart b\n  surface sheet\n  drape rounds 3",
     "lofts: a surface def that isn't a 3D point": "def flat(u, v) = (u, v)\npart a\n  surface flat",
     "lofts: surface without a def": "part a\n  surface",
     "curves: a point used as a number": "def p(t) = (t, 2 * t)\npart a\n  profile\n    move 0, 0\n    line p(1), 1\n    line 1, 0\n    close\n  extrude 1",

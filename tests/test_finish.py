@@ -134,6 +134,31 @@ def test_distance():
           "distance takes a part's name")
 
 
+def test_signed_distance():
+    # the box is 10 cm across, centred on the origin
+    points = np.array([[0, 0, 0], [0, 0, 0.04], [0.04, 0, 0], [0.1, 0, 0], [0, 0, 0.15], [0.06, 0.06, 0.06],
+                       [0, 0, 0.05], [0.049, 0.049, -0.049]])
+    got = solids.signed_distance_to(points, solid(BOX))
+    want = [-0.05, -0.01, -0.01, 0.05, 0.1, 0.01 * math.sqrt(3), 0.0, -0.001]
+    check(np.allclose(got, want, atol=1e-7),
+          "signed distances: minus inside (centre 5 cm deep, 1 cm under a face), plus outside, zero on the surface")
+    check(solids.inside(points[[0, 1, 2, 7]], solid(BOX)).all() and not solids.inside(points[[3, 4, 5]], solid(BOX)).any(),
+          "inside(): the four points within the box, and not the three outside it")
+    donut = solid("def donut(u, v) = ((0.06 + 0.02 * cos(v * tau)) * cos(u * tau), (0.06 + 0.02 * cos(v * tau)) * sin(u * tau), 0.02 * sin(v * tau))\npart d\n  surface donut around 48 along 24\n")
+    ring = solids.signed_distance_to(np.array([[0.06, 0, 0], [0, 0, 0], [0.06, 0, 0.03]]), donut)
+    check(abs(ring[0] + 0.02) < 5e-4 and abs(ring[1] - 0.04) < 5e-4 and abs(ring[2] - 0.01) < 5e-4,
+          "a donut: its tube's middle is 2 cm inside, its hole's centre 4 cm outside")
+    src = BOX + BALL.replace("surface ball", "surface ball around 32 along 16") + "  translate 0.05, 0, 0\n  displace 0.005 * clamp(signed_distance(box) / 0.01, -1, 1)\n"
+    v = np.asarray(solid(src).verts, float)
+    r = np.linalg.norm(v - [0.05, 0, 0], axis=1)
+    check(abs(r[np.argmax(v[:, 0])] - 0.055) < 1e-4 and abs(r[np.argmin(v[:, 0])] - 0.045) < 1e-4,
+          "in a displace: the half of a ball outside the box swells 5 mm, the half inside sinks 5 mm")
+    check(raises(lambda: parts(BALL + "  displace signed_distance(box)\n" + BOX), "no part called 'box' above"),
+          "signed_distance to a part that isn't above says so")
+    check(raises(lambda: parts(CLOTH + "part b\n  surface ball\n  displace signed_distance(cloth)\n"), "is open, so it has no inside"),
+          "signed_distance to an open sheet says it has no inside, and to use distance()")
+
+
 def test_relax():
     # counts given: with `detail` they'd follow the finished size, which relax changes
     lumpy = BALL.replace("surface ball", "surface ball around 32 along 16") + "  displace 0.004 * noise(x * 150, y * 150, z * 150)\n"
@@ -163,6 +188,41 @@ def test_relax():
     want = (v[i] + 0.5 * v[nbr].sum(axis=0)) / (1 + 0.5 * len(nbr))
     check(np.allclose(one.verts[i], want, atol=1e-7), "one round is (p + w x the neighbours' sum) / (1 + w x how many)")
     check(raises(lambda: parts(BOX + "  relax\n"), "relax needs how many rounds"), "relax without a count says what it needs")
+    # `detail` measures the size before relaxing: a hundred rounds used to shrink the draft
+    # it measures to almost nothing, and the mesh then came out with millions of faces
+    auto = len(solid(BALL).verts)
+    check(len(solid(BALL + "  relax 100\n").verts) == auto and len(solid(BALL + "  relax 1000 keep size\n").verts) == auto,
+          f"with `detail` choosing the counts, relaxing doesn't change them ({auto} vertices either way)")
+    # keep size: a step in, then the same step back out
+    kept, plain = solid(lumpy + "  relax 20 keep size\n"), solid(lumpy + "  relax 20\n")
+    check(abs(volume(kept) / volume(rough) - 1) < 0.01 and volume(plain) < 0.8 * volume(rough),
+          f"relax 20 keep size: the volume changes by {100 * (volume(kept) / volume(rough) - 1):+.2f}%, "
+          f"where plain relax loses {100 * (1 - volume(plain) / volume(rough)):.0f}%")
+    def bumps(s):                                    # how far each vertex is from the middle of its neighbours
+        v, e = np.asarray(s.verts, float), solids.mesh_edges(s)
+        total = np.zeros_like(v)
+        np.add.at(total, e[:, 0], v[e[:, 1]])
+        np.add.at(total, e[:, 1], v[e[:, 0]])
+        return float(np.linalg.norm(total / np.bincount(e.ravel(), minlength=len(v))[:, None] - v, axis=1).mean())
+    even = bumps(solid(clean))                       # a ball's own curve, with no noise
+    check(bumps(kept) - even < 0.25 * (bumps(rough) - even),
+          f"and most of the noise is gone: {100 * (1 - (bumps(kept) - even) / (bumps(rough) - even)):.0f}% of the unevenness the noise added")
+    long = solid(lumpy + "  relax 1000 keep size\n")
+    check(np.isfinite(np.asarray(long.verts)).all() and 0.85 < volume(long) / volume(rough) < 1.0,
+          f"1000 rounds stay stable and never grow ({100 * (volume(long) / volume(rough) - 1):+.1f}% volume)")
+    i = 40
+    e = solids.mesh_edges(rough)
+    v0 = np.asarray(rough.verts, float)
+    def evened(v):
+        total = np.zeros_like(v)
+        np.add.at(total, e[:, 0], v[e[:, 1]])
+        np.add.at(total, e[:, 1], v[e[:, 0]])
+        return (v + total) / (1 + np.bincount(e.ravel(), minlength=len(v)))[:, None]
+    half = v0 + 0.5 * (evened(v0) - v0)
+    check(np.allclose(np.asarray(solid(lumpy + "  relax 1 keep size\n").verts)[i], (half - 0.5 * (evened(half) - half))[i], atol=1e-7),
+          "one round is half-way to where a plain round would go, then the same half step back out")
+    check(np.allclose(solid(lumpy + "  relax 9 strength 0 keep size\n").verts, rough.verts), "strength 0 still holds every vertex")
+    check(raises(lambda: parts(BOX + "  relax 3 keep volume\n"), "the only thing relax can keep is `size`"), "keep takes `size` and nothing else")
     check(raises(lambda: parts("part a\n  relax 3\n"), "relax needs something"), "relax before a solid exists")
 
 
@@ -170,6 +230,23 @@ CLOTH = """def ball(u, v) = (0.05 * sin(v * pi) * cos(u * tau), 0.05 * sin(v * p
 def sheet(u, v) = (-0.13 + 0.26 * u, -0.13 + 0.26 * v, 0.3)
 part ball
   surface ball
+part cloth
+  surface sheet around 40 along 40
+"""
+
+
+TABLE = """def ball(u, v) = (0.03 * sin(v * pi) * cos(u * tau), 0.03 * sin(v * pi) * sin(u * tau), 0.06 + 0.03 * cos(v * pi))
+def sheet(u, v) = (0.3 * (u - 0.5), 0.3 * (v - 0.5), 0.2)
+part table
+  profile
+    move -0.08, -0.08
+    line 0.08, -0.08
+    line 0.08, 0.08
+    line -0.08, 0.08
+    close
+  extrude 0.03
+part ball
+  surface ball around 24 along 12
 part cloth
   surface sheet around 40 along 40
 """
@@ -204,6 +281,21 @@ def test_drape():
     v0 = solids.tops(np.array([[0.0, 0.0, 9.0], [0.2, 0.0, 0.0]]), solid(CLOTH.split("part cloth")[0]))
     check(abs(v0[0] - 0.1) < 1e-3 and v0[1] == -np.inf, "tops(): the highest face over a point, or nothing")
     check(raises(lambda: parts(CLOTH + "  drape rounds 3\n"), "drape needs something to lie on"), "drape without onto")
+    # several parts: a table 3 cm high with a 6 cm ball on it
+    both = TABLE + "  drape onto table, ball rounds 0 gap 0.001 floor 0\n"
+    b = np.asarray(solid(both).verts, float)
+    mid = np.argmin(np.hypot(b[:, 0], b[:, 1]))
+    flat = (np.abs(b[:, 0] - 0.06) < 0.004) & (np.abs(b[:, 1]) < 0.004)
+    off = np.abs(b[:, 0]) > 0.1
+    check(abs(b[mid, 2] - 0.091) < 1e-6 and np.allclose(b[flat, 2], 0.031) and np.allclose(b[off, 2], 0.0),
+          "drape onto table, ball: on the ball's top (9 cm) in the middle, on the table (3 cm) beside it, on the floor past its edge")
+    only = np.asarray(solid(TABLE + "  drape onto table rounds 0 gap 0.001 floor 0\n").verts, float)
+    check(abs(only[:, 2].max() - 0.031) < 1e-6 and np.all(b[:, 2] >= only[:, 2] - 1e-12), "with the table alone it goes through the ball; adding a part only lifts")
+    same = np.asarray(solid(TABLE + "  drape onto ball, table, ball rounds 0 gap 0.001 floor 0\n").verts, float)
+    check(np.array_equal(same, b), "the order of the names doesn't matter, nor naming one twice")
+    lowest = np.asarray(solid(TABLE + "  drape onto ball, table rounds 0\n").verts, float)
+    check(abs(lowest[:, 2].min()) < 1e-9, "with no floor given, the ground is the lowest point of all of them")
+    check(raises(lambda: parts(TABLE + "  drape onto table, shelf\n"), "no part called 'shelf' above"), "each name has to be a part above")
     check(raises(lambda: parts(CLOTH + "  drape onto table\n"), "no part called 'table' above"), "drape onto a part that isn't above")
 
 

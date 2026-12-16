@@ -106,7 +106,7 @@ down. Each is 15 to 40 lines.
 | `fitting.shape` | bolt holes and a bore; a model with seven holes through it |
 | `housing.shape` | rounded box, vents and screw holes |
 | `pebble.shape` | an outline shaped by `noise` |
-| `stone.shape` | `displace` by noise, fading by `distance` to another part, then `relax` |
+| `stone.shape` | `displace` by noise, fading by `distance` to another part, then `relax … keep size` |
 | `cloth.shape` | `drape`: a sheet laid over a ball |
 
 `python tools/build_playground.py` puts them all on one page.
