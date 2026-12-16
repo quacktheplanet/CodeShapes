@@ -113,13 +113,11 @@ def test_picking():
     count = lambda *names: int(bevel.pick(edges, list(names), 30.0, parts).sum())
     check(count("cut") == 8 and count("join") == 0 and count("hole") == 12 and count("hole", "vertical") == 4,
           "cut picks the 8 rim edges a square hole left; the hole's name also picks its 4 walls' corners")
-    for name, word in (("cap", "`cap`"), ("lip", "`as` name")):
-        try:
-            built(BOX + f"finish\n  bevel {name} 0.002\n") if name == "cap" else \
-                built(BOX.replace("line 0.1, 0\n", "line 0.1, 0   as lip\n") + "finish\n  bevel lip 0.002\n")
-            check(False, f"bevel {name} is refused")
-        except csg.CsgError as exc:
-            check("only built in Blender" in str(exc) and "line" in str(exc), f"picking by {word} is refused, naming the line")
+    for source, word in ((BOX + "finish\n  bevel cap 0.002\n", "`cap`"),
+                         (BOX.replace("line 0.1, 0\n", "line 0.1, 0   as lip\n") + "finish\n  bevel lip 0.002\n", "an `as` name")):
+        result = built(source)
+        check(abs(cm3(result) - 240) < 1e-4 and any("not built yet" in m and "line" in m for _s, m in result.notes),
+              f"picking by {word} isn't built yet: that bevel is left off, with a note naming the line")
 
 
 def test_examples():

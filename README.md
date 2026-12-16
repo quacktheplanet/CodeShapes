@@ -205,10 +205,10 @@ tests, but few people have used it yet, so expect rough edges.
 
 What it does not do yet:
 
-- **Bevels are new and partial.** `bevel` is built when you export, picked by `sharp`,
-  `vertical`, `horizontal`, `top`, `bottom`, `convex`, `concave`, `cut`, `join` or a part's
-  name. Picking by `cap` or by an `as` name isn't built yet, and the live page still leaves
-  bevels off. `round` and `chamfer` in profiles are built everywhere.
+- **Bevels are new and partial.** `bevel` is built when you export and on the live page,
+  picked by `sharp`, `vertical`, `horizontal`, `top`, `bottom`, `convex`, `concave`, `cut`,
+  `join` or a part's name. Picking by `cap` or by an `as` name isn't built yet: such a bevel
+  is left off, with a note naming the line.
 - **The live page shows plain colours only.** It doesn't draw looks that change from place to
   place, or roughness and metal; export a `.glb` to see those.
 - **Baking occlusion is slow**: about half a minute for a 256-texel map.

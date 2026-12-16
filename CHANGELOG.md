@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.8.0 (December 2026)
+
+- **Bevels on the live page.** The browser build now builds `bevel`, on a part and under
+  `finish`, the same way the package does: `CodeShapes.combine(parts, wasm,
+  shape.finishBevels(values))`. A page made by `codeshapes page` shows bevels and rebuilds them
+  as sliders move; the note saying bevels were left off is gone.
+- The two builds are compared on thirteen bevelled shapes. Where every bar cuts, the result
+  matches corner for corner. Where bars fill inside corners the triangles can differ, and the
+  test compares genus, bounds, and volume and area to seven figures.
+- A bevel that picks by `cap` or an `as` name no longer stops the build. It is left off and a
+  note names the line.
+- Fixed: `shape_page` looked for finish bevels under the wrong key, so its note never showed.
+
 ## 0.7.0 (December 2026)
 
 - **Materials as code.** Three new part commands: `color r, g, b`, `roughness x` and `metal x`.
