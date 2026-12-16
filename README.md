@@ -124,7 +124,7 @@ finish
   bevel cut 0.0005 segments 1         # a small chamfer on the rims the holes left
 ```
 
-![Five bevelled models: an L-shaped block, the flanged fitting, the housing, the gear and the stone's plinth](docs/images/bevels.jpg)
+![Five models with every edge bevelled: an L-shaped block, a wedge with sloping sides, the housing, the knob and the flanged fitting](docs/images/bevels.jpg)
 
 ## Export for games and the web
 
@@ -210,10 +210,12 @@ tests, but few people have used it yet, so expect rough edges.
 What it does not do yet:
 
 - **Bevels are new.** `bevel` is built when you export and on the live page, picked by every
-  name the language has. Square corners (a box, a pocket) come out round, and a rim's bevel
-  follows it round bends. A bevel ends on the face its edge stops at, and fades out where
-  there is no room for it (the end of a groove). Where three bevelled edges meet at angles
-  that are not square, the corner is where the three cuts cross.
+  name the language has. Corners where three bevelled edges meet come out round, a rim's
+  bevel follows it round bends, and a bevel ends on the face its edge stops at or fades out
+  where there is no room for it (the end of a groove). Two things are still plain: where
+  more than three bevelled edges meet, or three that are closer than 30 degrees, or an edge
+  is shorter than the corners at its two ends need, the cuts simply cross; and a corner far
+  from square is a little less smooth than its edges (its facets turn up to twice as far).
 - **The live page shows plain colours only.** It doesn't draw looks that change from place to
   place, or roughness and metal; export a `.glb` to see those.
 - **Baking occlusion takes a while**: 9 to 15 seconds for a 256-texel map of the examples,

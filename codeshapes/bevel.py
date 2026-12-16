@@ -252,77 +252,225 @@ def _section(n1, n2, along, width, segments, convex, nudge):
     return np.array([side * (n1 + n2), width * d1 + side * n1] + arc + [width * d2 + side * n2]), middle
 
 
-POINTED = math.radians(80)
-BARE = 1e-3            # how much of its width a bar that has faded out still has   # a face corner narrower than this, between an edge and one of the other kind, has no room for a full bevel
-RIGHT = 0.02               # how far from square (as a cosine, about 1.1 degrees) a corner may be and still get a patch
+POINTED = math.radians(80)     # a face corner narrower than this, between an edge and one of the other kind, has no room for a full bevel
+BARE = 1e-3                    # how much of its width a bar that has faded out still has
+RIGHT = 0.02                   # how far (as a cosine, about 1.1 degrees) a face may be from the plane through two edges
+SLANT = math.cos(math.radians(30))   # edges closer to each other than 30 degrees (or further apart than 150) get no corner piece
 
 
 def _corners(points, edges, chosen, meeting, width):
     """The corners that get a rounded patch: where exactly three picked edges meet, all outside
-    corners or all inside ones, square to each other, each long enough to give up `width` at
-    both ends. {vertex: (the three edges, their unit directions away from the vertex)}."""
-    out = {}
+    corners or all inside ones, each pair of them lying in one flat face of the solid, at
+    angles not too far from square, each edge long enough for what the pieces at its two ends
+    take. {vertex: (the three edges, their unit directions away from the vertex)}."""
+    out, takes = {}, {}
     for vertex, three in meeting.items():
         if len(three) != 3 or len({bool(edges["convex"][e]) for e in three}) != 1:
             continue
         away = [edges["along"][e] if int(edges["a"][e]) == vertex else -edges["along"][e] for e in three]
-        long_enough = all(np.linalg.norm(points[edges["b"][e]] - points[edges["a"][e]]) > 2.002 * width for e in three)
-        square = all(abs(float(np.dot(away[i], away[j]))) < RIGHT for i, j in ((0, 1), (0, 2), (1, 2)))
-        # and each edge's two faces are the planes through it and one of the other two
+        if any(abs(float(np.dot(away[i], away[j]))) > SLANT for i, j in ((0, 1), (0, 2), (1, 2))):
+            continue
+        # each edge's two faces are the planes through it and one of the other two
         faces = True
         for i, e in enumerate(three):
             along = edges["along"][e]
-            d1, d2 = np.cross(edges["n1"][e], along), -np.cross(edges["n2"][e], along)
+            n1, n2 = edges["n1"][e], edges["n2"][e]
+            d1, d2 = np.cross(n1, along), -np.cross(n2, along)
             others = [away[j] for j in range(3) if j != i]
-            faces &= any(float(np.dot(d1, others[a])) > 1 - RIGHT and float(np.dot(d2, others[1 - a])) > 1 - RIGHT
+            faces &= any(abs(float(np.dot(n1, others[a]))) < RIGHT and float(np.dot(d1, others[a])) > 0
+                         and abs(float(np.dot(n2, others[1 - a]))) < RIGHT and float(np.dot(d2, others[1 - a])) > 0
                          for a in (0, 1))
-        if long_enough and square and faces:
-            out[vertex] = (list(three), away)
+        if not faces:
+            continue
+        reach = _corner_reach(away, width)
+        if reach is None:
+            continue
+        out[vertex] = (list(three), away)
+        for e, far in zip(three, reach):
+            takes.setdefault(e, []).append((vertex, far))
+    # an edge too short for the pieces at its ends: neither end gets one
+    short = set()
+    for e, ends in takes.items():
+        length = float(np.linalg.norm(points[edges["b"][e]] - points[edges["a"][e]]))
+        if 1.001 * max(sum(far for _v, far in ends), 2 * max(far for _v, far in ends)) >= length:
+            short.update(vertex for vertex, _far in ends)
+    return {vertex: corner for vertex, corner in out.items() if vertex not in short}
+
+
+def _corner_frame(away, width):
+    """What a corner piece is measured with. Along each pair of edges, how far the point of
+    the face between them that is a `width` from both lies (`reach[i][j]`, the same along
+    either); and `middle`, how far along each edge its bar's end is, taken at the edge itself.
+    In a square corner all of these are `width`."""
+    reach = [[0.0] * 3 for _ in range(3)]
+    for i, j in ((0, 1), (0, 2), (1, 2)):
+        cosine = float(np.clip(np.dot(away[i], away[j]), -1.0, 1.0))
+        reach[i][j] = reach[j][i] = width / math.sqrt(max(1.0 - cosine * cosine, 1e-12))
+    middle = [0.5 * (reach[0][1] + reach[0][2]), 0.5 * (reach[0][1] + reach[1][2]), 0.5 * (reach[0][2] + reach[1][2])]
+    return reach, middle
+
+
+def _corner_ends(origin, away, width):
+    """For each of a corner's three edges, the plane its bar ends on: (a point of it, its
+    normal). It goes through the two points where the bar's sides touch the faces, a `width`
+    from both edges of each face, and leans no more than it must to do so; in a square corner
+    it is square to the edge, a `width` along it."""
+    reach, middle = _corner_frame(away, width)
+    planes = []
+    for i in range(3):
+        j, k = [x for x in range(3) if x != i]
+        on_j = origin + reach[i][j] * (away[i] + away[j])
+        on_k = origin + reach[i][k] * (away[i] + away[k])
+        centre = origin + middle[i] * away[i] + reach[i][j] * away[j] + reach[i][k] * away[k]
+        planes.append((on_j, _unit(np.cross(on_k - on_j, centre - on_j))))
+    return planes
+
+
+def _corner_reach(away, width):
+    """How far along each of its three edges a corner piece reaches, or None if the corner is
+    too far from square for one (a bar's end would lie too flat along its edge)."""
+    planes = _corner_ends(np.zeros(3), away, width)
+    reach, middle = _corner_frame(away, width)
+    out = []
+    for i in range(3):
+        _point, normal = planes[i]
+        if abs(float(np.dot(normal, away[i]))) < 0.5:
+            return None
+        out.append(max(reach[i]) * 1.05)
     return out
+
+
+def _onto(point, along, plane):
+    """`point` moved along `along` onto `plane` (a point of it, its normal)."""
+    on, normal = plane
+    return point + along * (float(np.dot(on - point, normal)) / float(np.dot(along, normal)))
 
 
 def _corner_piece(origin, away, width, segments, nudge):
     """The tool for one corner, in the corner's own frame (`away`: the three edge directions).
-    It is the little cube from -nudge to `width` along each edge, less what the patch keeps:
-    the patch is an eighth of a ball of radius `width`, centred a `width` in along all three,
-    cut into `segments` steps a side so that its three borders are the bars' own arcs.
+    It is the corner itself, out to where the three bars end, less what the patch keeps.
 
-    Returns (at, patch): at(a, b, c) is the point that far along each of the three edges, and
-    patch[(i, j, k)], i + j + k = segments, are the patch's points (i steps toward the face
-    across the first edge, and so on)."""
+    In a square corner the patch is an eighth of a ball of radius `width`, centred a `width`
+    in along all three edges, cut into `segments` steps a side so that its three borders are
+    the bars' own arcs. No ball fits a corner that is not square: its three bars have
+    different radii. There the patch is that eighth of a ball sheared three ways, once for
+    each bar, so that it runs on from that bar in the bar's own direction and touches the
+    bar's two faces where the bar does; a point of the patch is a mix of the three, each
+    counting for everything at its own bar's border and for less further from it. Last, each
+    border is moved the little it takes to be exactly its bar's arc, and the inside follows.
+
+    Returns (at, patch, outer): at(a, b, c) is the point that far along each of the three
+    edges; patch[(i, j, k)], i + j + k = segments, are the patch's points (i steps toward the
+    face across the first edge, and so on); and outer holds the piece's other corners: "o"
+    just outside the corner itself, "edge" one on each edge where its bar ends, "face" one on
+    each face ({(i, j): point}), all a `nudge` outside the solid."""
     e0, e1, e2 = away
     n = segments
 
     def at(a, b, c):
         return origin + a * e0 + b * e1 + c * e2
-    centre = at(width, width, width)
+    reach, middle = _corner_frame(away, width)
+    planes = _corner_ends(origin, away, width)
     rise = [math.sin(t / n * math.pi / 2) for t in range(n + 1)]
+
+    def sheared(q, axis):
+        """Where the square corner's point q (in widths along its three edges) goes when the
+        corner is sheared to suit the bar along `axis`."""
+        first, second = [p for p in range(3) if p != axis]
+        where = [0.0, 0.0, 0.0]
+        where[axis] = (middle[axis] * q[axis] + (reach[axis][first] - middle[axis]) * q[first]
+                       + (reach[axis][second] - middle[axis]) * q[second])
+        where[first], where[second] = reach[axis][first] * q[first], reach[axis][second] * q[second]
+        return at(*where)
+
+    def shares(index):
+        """How much each bar's shearing counts at a point of the patch: all of it on the
+        bar's own border, and less the further in (the weights of Nielson's side-vertex blend)."""
+        u = [x / n for x in index]
+        weights = [(u[(a + 1) % 3] * u[(a + 2) % 3]) ** 2 for a in range(3)]
+        total = sum(weights)
+        return [x / total for x in weights]
     patch = {}
     for i in range(n + 1):
         for j in range(n + 1 - i):
             k = n - i - j
-            if (i, j, k).count(0) == 2:                 # a corner of the patch: exactly on a face
-                patch[(i, j, k)] = at(*[0.0 if t == n else width for t in (i, j, k)])
+            index = (i, j, k)
+            if index.count(0) == 2:                     # a corner of the patch: exactly on a face
+                x, y = [p for p in range(3) if index[p] != n]
+                where = [0.0, 0.0, 0.0]
+                where[x] = where[y] = reach[x][y]
+                patch[index] = at(*where)
             else:
-                patch[(i, j, k)] = centre - width * _unit(rise[i] * e0 + rise[j] * e1 + rise[k] * e2)
-    return at, patch
+                toward = np.array([rise[i], rise[j], rise[k]])
+                q = 1.0 - toward / float(np.linalg.norm(toward))
+                if 0 in index:
+                    patch[index] = sheared(q, index.index(0))
+                else:
+                    patch[index] = sum(share * sheared(q, axis) for axis, share in enumerate(shares(index)))
+    # each border, as the bar that ends there has it: its arc, slid along its edge onto its end
+    moved = {}
+    for axis in range(3):
+        first, second = [p for p in range(3) if p != axis]
+        along = away[axis]
+        d1 = _unit(away[first] - float(np.dot(away[first], along)) * along)
+        d2 = _unit(away[second] - float(np.dot(away[second], along)) * along)
+        half = 0.5 * math.acos(float(np.clip(np.dot(d1, d2), -1.0, 1.0)))
+        centre = _unit(d1 + d2) * (width / max(math.cos(half), 1e-9))
+        from_a, from_b = width * d1 - centre, width * d2 - centre
+        sweep = math.acos(float(np.clip(np.dot(_unit(from_a), _unit(from_b)), -1.0, 1.0)))
+        for t in range(1, n):
+            index = [0, 0, 0]
+            index[first], index[second] = t, n - t      # t steps from the first face's side to the second's
+            f = t / n
+            if sweep < 1e-9:
+                offset = centre + from_a * (1 - f) + from_b * f
+            else:
+                offset = centre + (math.sin((1 - f) * sweep) * from_a + math.sin(f * sweep) * from_b) / math.sin(sweep)
+            moved[tuple(index)] = _onto(origin + offset, along, planes[axis]) - patch[tuple(index)]
+
+    def border(axis, f):
+        """How far the border across `axis` was moved, a fraction f of the way along it."""
+        first, second = [p for p in range(3) if p != axis]
+        t = min(int(f * n), n - 1)
+        ends = []
+        for step in (t, t + 1):
+            index = [0, 0, 0]
+            index[first], index[second] = step, n - step
+            ends.append(moved.get(tuple(index), np.zeros(3)))
+        return ends[0] + (ends[1] - ends[0]) * (f * n - t)
+    for index in sorted(patch):
+        if 0 in index:
+            patch[index] = patch[index] + moved.get(index, np.zeros(3))
+            continue
+        # inside: each border's move, taken along the line from the patch's opposite corner
+        u = [x / n for x in index]
+        for axis, share in enumerate(shares(index)):
+            first, second = [p for p in range(3) if p != axis]
+            patch[index] = patch[index] + share * (1 - u[axis]) * border(axis, u[first] / (u[first] + u[second]))
+    lo = -nudge
+    outer = {"o": at(lo, lo, lo), "edge": [], "face": {}}
+    for axis in range(3):
+        where = [lo, lo, lo]
+        where[axis] = 0.0
+        outer["edge"].append(_onto(at(*where), away[axis], planes[axis]))
+    for i, j in ((0, 1), (0, 2), (1, 2)):
+        where = [lo, lo, lo]
+        where[i] = where[j] = reach[i][j]
+        outer["face"][(i, j)] = outer["face"][(j, i)] = at(*where)
+    return at, patch, outer
 
 
-def _loop(at, patch, axis, first, second, width, segments, nudge):
+def _loop(patch, outer, axis, first, second, segments):
     """A bar's cross-section where it meets a corner piece: the points the piece itself has
     there, in the bar's order (past the edge, past the first face, the arc, past the second
     face). `axis` is which of the corner's three directions the bar runs along; `first` and
     `second` are the directions its two faces run in."""
-    def point(along_first, along_second):
-        where = [0.0, 0.0, 0.0]
-        where[axis], where[first], where[second] = width, along_first, along_second
-        return at(*where)
     arc = []
     for t in range(segments + 1):
         index = [0, 0, 0]
         index[first], index[second] = t, segments - t
         arc.append(patch[tuple(index)])
-    return np.array([point(-nudge, -nudge), point(width, -nudge)] + arc + [point(-nudge, width)])
+    return np.array([outer["edge"][axis], outer["face"][(axis, first)]] + arc + [outer["face"][(axis, second)]])
 
 
 def _tube(loops, cap_start, cap_end):
@@ -348,9 +496,9 @@ def _tube(loops, cap_start, cap_end):
     return points, (tris if volume > 0 else tris[:, ::-1]), caps, face
 
 
-def _corner_mesh(at, patch, width, segments, nudge):
+def _corner_mesh(at, patch, outer, segments, nudge):
     """The corner piece's own faces, without the three it shares with its bars: the patch and
-    the three outer squares. (points, tris, how many of the tris are patch), facing out."""
+    the three outer faces. (points, tris, how many of the tris are patch), facing out."""
     n, lo = segments, -nudge
     keys = sorted(patch)
     index = {key: i for i, key in enumerate(keys)}
@@ -364,8 +512,7 @@ def _corner_mesh(at, patch, width, segments, nudge):
                 tris.append((index[(i, j + 1, k)], index[(i + 1, j, k)], index[(i + 1, j + 1, k - 1)]))
     patch_count = len(tris)
     base = len(points)
-    cube = [(lo, lo, lo), (width, lo, lo), (lo, width, lo), (lo, lo, width), (width, width, lo), (lo, width, width), (width, lo, width)]
-    points += [at(*c) for c in cube]
+    points += [outer["o"]] + outer["edge"] + [outer["face"][(0, 1)], outer["face"][(1, 2)], outer["face"][(0, 2)]]
     o, a, b, c, ab, bc, ac = range(base, base + 7)
     tris += [(o, a, ab), (o, ab, b), (o, b, bc), (o, bc, c), (o, c, ac), (o, ac, a)]
     points = np.array(points)
@@ -712,8 +859,8 @@ def plan(points, tris, owner, spec, parts, before=None, face=None):
                 axis = three.index(e)
                 first = max((j for j in range(3) if j != axis), key=lambda j: float(np.dot(d1, away[j])))
                 second = 3 - axis - first
-                at, patch = pieces[vertex]
-                loops.append(_loop(at, patch, axis, first, second, width, segments, nudge))
+                _at, patch, outer = pieces[vertex]
+                loops.append(_loop(patch, outer, axis, first, second, segments))
                 joined.append(True)
                 continue
             joined.append(False)
@@ -823,8 +970,8 @@ def plan(points, tris, owner, spec, parts, before=None, face=None):
             start += len(bar_points)
             slot += 1
         for vertex in sorted(v for v in corners if find(("corner", v)) == root):
-            at, patch = pieces[vertex]
-            c_points, c_tris, patch_count = _corner_mesh(at, patch, width, segments, nudge)
+            at, patch, outer = pieces[vertex]
+            c_points, c_tris, patch_count = _corner_mesh(at, patch, outer, segments, nudge)
             tool_points.append(c_points)
             tool_tris.append(c_tris + start)
             # the patch laid flat as a triangle, its sides as long as the arcs they are

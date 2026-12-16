@@ -52,10 +52,12 @@ These are the steps proposed in [design.md](design.md), in order.
 - **Bevels.** The Python package and the browser build both build `bevel`, picking edges by
   every name in the language. Names given with `as`, and `cap`, are found by where the named
   edge is after the booleans, which is enough for bevels; step 1 above would carry them as
-  data instead. Square corners get a round patch, rims are mitred round bends, and a
-  bevel ends on the face its edge stops at or fades out where there is no room for it. Still
-  to do: a patch where three bevelled edges meet at other angles (Blender's bevel has one),
-  and one UV chart per bevelled run instead of one per edge.
+  data instead. Corners where three bevelled edges meet get a round patch at any angle,
+  rims are mitred round bends, and a bevel ends on the face its edge stops at or fades out
+  where there is no room for it. Still to do: corners where more than three bevelled edges
+  meet, or whose edges lie on curved faces (the cuts cross there); a smoother patch for
+  corners far from square (its facets now turn up to twice as far as the edges'); and one UV
+  chart per bevelled run instead of one per edge.
 
 ### Cloth and growth
 
