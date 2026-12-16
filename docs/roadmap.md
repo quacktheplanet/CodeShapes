@@ -13,7 +13,9 @@ in [design.md](design.md).
   `tests/test_browser.py` builds the same shapes with both and compares every vertex and face.
 - **Booleans** by Manifold, in Python and in the browser, with the same result.
 - **A live page**: one HTML file with sliders, an editor for the source and an OBJ download.
-- **A command line**: `codeshapes build`, `page` and `check`; OBJ and STL export.
+- **A command line**: `codeshapes build`, `page` and `check`.
+- **Export**: STL for printing, OBJ with quads and n-gons, and glTF with normals, UVs and a
+  material per part. UVs are carried through booleans.
 
 ## Next
 
@@ -22,8 +24,10 @@ These are the steps proposed in [design.md](design.md), in order.
 1. **Provenance as data.** Every face, edge and vertex carries which part and command made it
    and where it sits on that command's surface, through every operation including booleans.
    Bevels by name, materials and UVs all read from this one layer.
-2. **UVs by construction and glTF export.** Charts are the surfaces the code made; seams fall
-   where surfaces meet. Export glTF with UVs, normals, tangents and materials.
+2. **UVs by construction and glTF export.** *Partly done:* glTF export with normals, UVs and a
+   colour per part, with UVs carried through booleans. *Still to do:* scale each surface's UVs
+   to its real size, pack the surfaces into one atlas without overlap, measure stretch, and
+   write tangents.
 3. **Baking from code.** Normal, height and occlusion maps worked out from the shape's own
    maths, with no high-poly mesh and no cage. `experiments/normal_map_from_code.py` proves the
    idea on one surface.

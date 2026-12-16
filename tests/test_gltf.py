@@ -1,0 +1,143 @@
+"""glTF export: UVs carried through booleans, normals, a material per part.
+
+    python tests/test_gltf.py
+"""
+import json
+import os
+import struct
+import sys
+import tempfile
+
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from codeshapes import csg, export, parse  # noqa: E402
+from codeshapes.__main__ import main as cli  # noqa: E402
+
+_checks = 0
+
+
+def check(cond, msg):
+    global _checks
+    _checks += 1
+    if not cond:
+        print(f"FAIL: {msg}")
+        raise SystemExit(1)
+    print(f"  ok: {msg}")
+
+
+def read(name):
+    with open(os.path.join(ROOT, "examples", name + ".shape"), encoding="utf-8") as fh:
+        return fh.read()
+
+
+def volume(points, tris):
+    a, b, c = points[tris[:, 0]], points[tris[:, 1]], points[tris[:, 2]]
+    return float(np.einsum("ij,ij->i", a, np.cross(b, c)).sum() / 6)
+
+
+def load(data):
+    """A .glb back as (document, [per primitive: positions, normals, uvs, indices])."""
+    magic, version, total = struct.unpack("<4sII", data[:12])
+    assert magic == b"glTF" and version == 2 and total == len(data)
+    n, kind = struct.unpack("<I4s", data[12:20])
+    assert kind == b"JSON"
+    doc = json.loads(data[20:20 + n])
+    m, kind = struct.unpack("<I4s", data[20 + n:28 + n])
+    assert kind == b"BIN\0" and m == doc["buffers"][0]["byteLength"]
+    binary = data[28 + n:28 + n + m]
+
+    def array(i):
+        acc = doc["accessors"][i]
+        view = doc["bufferViews"][acc["bufferView"]]
+        width = {"SCALAR": 1, "VEC2": 2, "VEC3": 3}[acc["type"]]
+        dtype = {5126: "<f4", 5125: "<u4"}[acc["componentType"]]
+        out = np.frombuffer(binary, dtype, acc["count"] * width, view["byteOffset"])
+        return out.reshape(-1, width) if width > 1 else out
+
+    prims = [(array(p["attributes"]["POSITION"]), array(p["attributes"]["NORMAL"]),
+              array(p["attributes"]["TEXCOORD_0"]), array(p["indices"])) for p in doc["meshes"][0]["primitives"]]
+    return doc, prims
+
+
+def test_uvs_through_booleans():
+    for name in ("pot", "gear", "fitting", "knob", "housing", "pebble", "column"):
+        parts = parse(read(name)).build_parts()
+        want = csg.combine(parts)
+        points, uvs, tris, owner = csg.combine_textured(parts)
+        check(abs(volume(points, tris) - want.volume) <= 1e-6 * want.volume and np.isfinite(uvs).all()
+              and uvs.min() >= -1e-6 and uvs.max() <= 1 + 1e-6 and float(np.ptp(uvs, axis=0).min()) > 0.5
+              and set(owner.tolist()) <= set(range(len(parts))),
+              f"{name}: with UVs the booleans enclose the same volume, and every vertex has a UV in 0..1")
+    # a cut face carries the cutter's UVs, and a vertex keeps the UV it had: the gear's flat
+    # top is one face, so its UVs must be the same straight-line function of x and y after the cut
+    parts = parse(read("gear")).build_parts()
+    points, uvs, tris, owner = csg.combine_textured(parts)
+    top = np.unique(tris[(owner == 0)][np.all(np.abs(points[tris[owner == 0]][:, :, 2] - points[:, 2].max()) < 1e-7, axis=1)])
+    A = np.column_stack([points[top, 0], points[top, 1], np.ones(len(top))])
+    fit, *_ = np.linalg.lstsq(A, uvs[top], rcond=None)
+    check(len(top) > 20 and float(np.abs(A @ fit - uvs[top]).max()) < 1e-4,
+          "gear: across the top face, UVs after the cut are still one flat mapping (new vertices are interpolated)")
+
+
+def test_normals():
+    mesh = export.build(parse("part ball\n  profile\n    move 0, -0.05\n"
+                              "    curve x = 0.05 * sin(t * pi)  y = -0.05 * cos(t * pi)\n  revolve\n"))
+    points, _uvs, tris, _owner = mesh.textured()
+    normals = export.smooth_normals(points, tris)
+    out = points[tris] / np.linalg.norm(points[tris], axis=2, keepdims=True)
+    check(float(np.abs(np.linalg.norm(normals, axis=2) - 1).max()) < 1e-6 and float((normals * out).sum(axis=2).min()) > 0.99,
+          "a ball's normals are unit length and point straight out, across its UV seam too")
+    box = export.build(parse("part box\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.1\n    line 0, 0.1\n"
+                             "    close\n  extrude 0.1\n"))
+    points, _uvs, tris, _owner = box.textured()
+    normals = export.smooth_normals(points, tris)
+    flat = np.cross(points[tris][:, 1] - points[tris][:, 0], points[tris][:, 2] - points[tris][:, 0])
+    flat /= np.linalg.norm(flat, axis=1, keepdims=True)
+    check(float(np.abs(normals - flat[:, None, :]).max()) < 1e-6, "a box's edges stay crisp: every corner has its face's normal")
+
+
+def test_files():
+    for name, combined in (("fitting", True), ("cloth", False)):
+        shape = parse(read(name))
+        mesh = export.build(shape)
+        doc, prims = load(export.gltf_bytes(mesh, colors={"body": (0.8, 0.1, 0.1)}))
+        names = [m["name"] for m in doc["materials"]]
+        check(doc["asset"]["version"] == "2.0" and names == [n for n in mesh.part_names] and len(prims) == len(names),
+              f"{name}: a valid .glb with a primitive and a material for each part ({', '.join(names)})")
+        ok = True
+        for pos, nrm, uv, idx in prims:
+            ok &= len(pos) == len(nrm) == len(uv) and len(idx) % 3 == 0 and int(idx.max()) < len(pos)
+            ok &= bool(np.isfinite(pos).all() and np.isfinite(uv).all()) and float(np.abs(np.linalg.norm(nrm, axis=1) - 1).max()) < 1e-4
+        check(ok, f"{name}: positions, unit normals and UVs for every vertex; indices in range")
+        every = np.vstack([p[0] for p in prims])
+        lo, hi = mesh.verts.min(axis=0), mesh.verts.max(axis=0)
+        check(np.allclose(every.min(axis=0), [lo[0], lo[2], -hi[1]], atol=1e-6)
+              and np.allclose(every.max(axis=0), [hi[0], hi[2], -lo[1]], atol=1e-6),
+              f"{name}: metres, Y up (the shape's Z)")
+        if combined:
+            total = sum(volume(p[0].astype(np.float64), p[3].reshape(-1, 3)) for p in prims)
+            want = csg.combine(shape.build_parts()).volume
+            check(abs(total - want) < 1e-5 * want and doc["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"][:3] == [0.8, 0.1, 0.1]
+                  and doc["materials"][0]["doubleSided"] is False,
+                  f"{name}: the triangles face outward and enclose the shape's volume; the colour asked for is used")
+        else:
+            check(doc["materials"][0]["doubleSided"] is True, f"{name}: open parts are double sided")
+    with tempfile.TemporaryDirectory() as work:
+        out = os.path.join(work, "pot.glb")
+        check(cli(["build", os.path.join(ROOT, "examples", "pot.shape"), "-o", out]) == 0 and os.path.getsize(out) > 10_000,
+              "the command line writes .glb")
+        check(cli(["build", os.path.join(ROOT, "examples", "pot.shape"), "-o", out, "--scale", "10"]) == 1,
+              "and refuses a scale for it (glTF is metres)")
+
+
+def main():
+    test_uvs_through_booleans()
+    test_normals()
+    test_files()
+    print(f"\nAll {_checks} checks passed.")
+
+
+if __name__ == "__main__":
+    main()

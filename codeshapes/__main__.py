@@ -1,6 +1,6 @@
 """The command line.
 
-    codeshapes build knob.shape -o knob.stl --set dia=0.04
+    codeshapes build knob.shape -o knob.stl --set dia=0.04      (.stl, .obj or .glb)
     codeshapes page  knob.shape gear.shape -o models.html
     codeshapes check knob.shape
 
@@ -102,11 +102,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="codeshapes", description="Build 3D models from Code Shapes text.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    b = sub.add_parser("build", help="build a shape and write it as .obj or .stl")
+    b = sub.add_parser("build", help="build a shape and write it as .obj, .stl or .glb")
     b.add_argument("file", help="a .shape file")
-    b.add_argument("-o", "--output", help="where to write (.obj or .stl); default: next to the file, as .obj")
+    b.add_argument("-o", "--output", help="where to write (.obj, .stl or .glb); default: next to the file, as .obj")
     b.add_argument("--set", action="append", metavar="NAME=VALUE", help="a slider value; repeat for more")
-    b.add_argument("--scale", type=float, help="multiply every coordinate (default: 1 for .obj, 1000 for .stl)")
+    b.add_argument("--scale", type=float, help="multiply every coordinate (default: 1 for .obj, 1000 for .stl; not for .glb)")
     b.set_defaults(run=cmd_build)
 
     p = sub.add_parser("page", help="write a live web page with sliders and an editor")
