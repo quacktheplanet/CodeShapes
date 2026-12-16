@@ -138,9 +138,13 @@ def combine(parts):
 # per (point, UV) pair, and what comes back is triangles with a UV on every vertex.
 
 def textured(part):
-    """One part as (properties float32 (n, 5): x, y, z, u, v; tris uint32 (m, 3); merge_from,
-    merge_to): a vertex for every different UV at a point, and which of them coincide."""
+    """One part as (properties float32 (n, 8): x, y, z, u, v, and where the point was before
+    the part's displacements (`Part.base`; the point itself if there are none); tris uint32
+    (m, 3); merge_from, merge_to): a vertex for every different UV at a point, and which of
+    them coincide."""
     solid = part.solid
+    base = getattr(part, "base", None)
+    before = solid.verts if base is None or len(base.verts) != len(solid.verts) else base.verts
     polys = solid.polygons()
     loop = solid.loop_uvs()
     props, index, first, tris, merge_from, merge_to = [], {}, {}, [], [], []
@@ -156,7 +160,7 @@ def textured(part):
             key = (v, round(float(u[0]), 6), round(float(u[1]), 6))
             if key not in index:
                 index[key] = len(props)
-                props.append((*solid.verts[v], u[0], u[1]))
+                props.append((*solid.verts[v], u[0], u[1], *before[v]))
                 if v in first:
                     merge_from.append(index[key])
                     merge_to.append(first[v])
@@ -166,13 +170,14 @@ def textured(part):
 
         for tri in solids.triangulate(solid.verts, poly):
             tris.append([vertex(v) for v in tri])
-    return (np.asarray(props, np.float32).reshape(-1, 5), np.asarray(tris, np.uint32).reshape(-1, 3),
+    return (np.asarray(props, np.float32).reshape(-1, 8), np.asarray(tris, np.uint32).reshape(-1, 3),
             np.asarray(merge_from, np.uint32), np.asarray(merge_to, np.uint32))
 
 
-def combine_textured(parts):
+def combine_textured(parts, before=False):
     """`combine`, keeping UVs: (points (n, 3), uvs (n, 2), tris (m, 3), part_of_tri (m,)). The
-    surface is the one `combine` makes; vertices are repeated where the UVs differ."""
+    surface is the one `combine` makes; vertices are repeated where the UVs differ. With
+    `before`, a fifth array: where each point was before its part's displacements."""
     if _m3 is None:
         raise CsgError("booleans need the manifold3d package (pip install manifold3d)")
     order = [i for i, p in enumerate(parts) if p.mode == "add" and not p.solid.empty] + \
@@ -211,7 +216,8 @@ def combine_textured(parts):
     runs, starts = list(mesh.run_original_id), list(mesh.run_index)
     for k, original in enumerate(runs):
         part_of_tri[int(starts[k]) // 3:int(starts[k + 1]) // 3] = owner.get(int(original), -1)
-    return props[:, :3].astype(np.float64), props[:, 3:5].astype(np.float64), tris, part_of_tri
+    out = (props[:, :3].astype(np.float64), props[:, 3:5].astype(np.float64), tris, part_of_tri)
+    return out + (props[:, 5:8].astype(np.float64),) if before else out
 
 
 # ---- back to faces a person can work with -----------------------------------------------

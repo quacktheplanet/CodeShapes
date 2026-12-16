@@ -16,6 +16,7 @@ in [design.md](design.md).
 - **A command line**: `codeshapes build`, `page` and `check`.
 - **Export**: STL for printing, OBJ with quads and n-gons, and glTF with normals and a
   material per part.
+- **Normal maps from code**: a `displace` can be baked into a normal map instead of built.
 - **UVs without unwrapping**: UVs are carried through booleans, and glTF files get one layout
   for the whole shape, with every surface at the same scale and none overlapping.
 
@@ -31,9 +32,12 @@ These are the steps proposed in [design.md](design.md), in order.
    to its real size, packed without overlap, and its stretch measured. *Still to do:* relax or
    split the surfaces that stretch (balls, strongly tapered walls), write tangents, and let a
    shape state its texture resolution.
-3. **Baking from code.** Normal, height and occlusion maps worked out from the shape's own
-   maths, with no high-poly mesh and no cage. `experiments/normal_map_from_code.py` proves the
-   idea on one surface.
+3. **Baking from code.** *Started:* `codeshapes build --bake` makes a light mesh and a normal
+   map from the shape's own maths, with no high-poly mesh and no cage, for any shape, booleans
+   included. The mesh keeps each `displace` on its vertices, so the outline is right, and the
+   map carries the rest. *Still to do:* height and occlusion maps; choosing the mesh's detail
+   from a tolerance instead of a `--refine` number; rounds and bevels as map detail; parts
+   that are moved or copied after their displace (they are built in full today).
 4. **Materials as code.** Colour and roughness as functions of position.
 5. **Hand-made meshes as parts.** Import a mesh, then cut, drape and displace against it.
 6. **One compiled core.** A single implementation that runs natively and in the browser,

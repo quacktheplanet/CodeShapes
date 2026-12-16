@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0 (December 2026)
+
+- **Normal maps baked from the code.** `codeshapes build stone.shape -o stone.glb --bake 2048`
+  builds a light mesh and a tangent-space normal map, both stored in the `.glb`. Each `displace`
+  still moves the mesh's vertices, so the outline is right, but its `refine` is left out
+  (`--refine K` keeps K levels). For each texel the baker finds its point on the surface as it
+  was before displacing and measures how the displacement changes there, straight from the
+  shape's maths: no high-poly mesh, no rays, no cage. The map holds the difference between
+  that and the light mesh's own shading. It works on any shape, through booleans.
+- In Python: `export.build(shape, displace="map", refine=0)`, `export.bake_normal_map(mesh,
+  size)`, `export.gltf_bytes(mesh, normal_map=image)`. `Shape.build_parts(displace="map")`
+  notes each part's displacements (`Part.detail`) and its surface before them (`Part.base`).
+- glTF files with a normal map carry tangents (`export.tangents`).
+
 ## 0.3.0 (December 2026)
 
 - **One UV layout for the whole shape.** `Mesh.atlas()` scales every surface to its real

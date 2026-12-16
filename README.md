@@ -65,10 +65,16 @@ Then, from that folder:
 codeshapes page examples/pot.shape -o pot.html     # a live page: open it in a browser
 codeshapes build examples/pot.shape -o pot.stl     # a file for a 3D printer
 codeshapes build examples/pot.shape -o pot.glb     # glTF, for game engines, web viewers and 3D programs
+codeshapes build examples/stone.shape -o stone.glb --bake   # surface detail as a normal map
 codeshapes build examples/pot.shape -o tall.obj --set height=0.14
 codeshapes check examples/pot.shape                # measure it and report problems
 ```
 
+- **`--bake`** builds a lighter mesh and a normal map to go with it, both inside the `.glb`.
+  Each `displace` still moves the mesh's vertices, so the outline is right, but its `refine`
+  is left out. The map carries the detail the lighter mesh can't show. It is worked out from
+  the shape's own maths: there is no high-poly mesh and no cage. `--refine K` keeps K levels
+  of the refine in the mesh, for a closer outline.
 - **`page`** writes one HTML file with the sliders, an editor for the source, and an OBJ
   download. It rebuilds the model in the browser as you drag or type. The page loads three.js
   and Manifold from the jsdelivr CDN, so the browser needs an internet connection to load them.
@@ -142,8 +148,8 @@ What it does not do yet:
 
 - **`bevel` lines are not built** by this package or the live page. Use `round` and `chamfer`
   in profiles instead; those are built everywhere.
-- **No textures or baked maps.** glTF files have a UV layout ready for a texture, but Code
-  Shapes doesn't make textures yet: parts get a plain colour.
+- **Normal maps only.** `--bake` makes a normal map from `displace`. There are no colour,
+  roughness or occlusion maps yet: parts get a plain colour.
 - **Round surfaces stretch in the UV layout.** Flat and straight-walled surfaces keep their
   real proportions. A ball or a strongly tapered wall is laid out as a rectangle, so a texture
   looks uneven there. `codeshapes build` reports the stretch.
