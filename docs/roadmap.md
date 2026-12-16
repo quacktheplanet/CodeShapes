@@ -105,5 +105,3 @@ These are the steps proposed in [design.md](design.md), in order.
 ### Packaging
 
 - Not on PyPI or npm yet. Install from a checkout (see the README).
-- The licence is GPL-3.0-or-later today. Whether the kernel should carry a more permissive
-  licence, so other tools can embed it, is an open question in [design.md](design.md).

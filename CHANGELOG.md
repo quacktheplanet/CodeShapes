@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The licence is now MIT.** Earlier versions were GPL-3.0-or-later.
+
 ## 0.4.0 (December 2026)
 
 - **Normal maps baked from the code.** `codeshapes build stone.shape -o stone.glb --bake 2048`

@@ -197,11 +197,9 @@ Geometry Nodes support follows each step where stock nodes allow.
 
 ## Open questions
 
-- **Licence.** This package is GPL-3.0-or-later, inherited from CodeNodes (Blender add-ons are
-  GPL). If the kernel is to be embedded in
-  web apps and other tools, its licence decides who can use it. The kernel doesn't depend on
-  Blender, so this is the owner's choice to make; it's worth deciding before publishing
-  packages. (This isn't legal advice.)
+- **Licence.** *Decided:* Code Shapes is under the MIT licence, so web apps and other tools can
+  embed it. It started under GPL-3.0-or-later, inherited from CodeNodes; the kernel never
+  depended on Blender. CodeNodes, the Blender add-on, stays GPL.
 - **Which core language**, and when. Rust and C++ both reach native and the browser.
 - **Triangles or n-gons for export.** Tangents are defined on triangles; our meshes keep quads
   and n-gons. Export needs one fixed triangulation used for both baking and delivery.
