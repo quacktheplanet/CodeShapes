@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.1 (December 2026)
+
+- **Fixed: a closed outline revolved part of the way round was left open.** A washer's
+  outline turned 270 degrees had no faces at its two ends, so it was not a solid: it could not
+  be cut, bevelled or exported properly. It now gets a flat end at each side, as an open
+  outline on the axis always did, and `cap` picks their outlines. A full turn is unchanged.
+
 ## 0.12.0 (December 2026)
 
 Bevels come out the way a person would expect at corners and round rims. The package and the

@@ -56,9 +56,6 @@ These are the steps proposed in [design.md](design.md), in order.
   do: a patch where three bevelled edges meet at other angles (Blender's bevel has one); the
   nicks a bevel leaves where it is as wide as the feature it runs into (the ends of the
   knob's flutes); and one UV chart per bevelled run instead of one per edge.
-- **A closed outline revolved part of the way round has no end faces**, so it is not a closed
-  solid and can't be cut. Capping it changes the kernel, the browser build and the node
-  converter together.
 
 ### Cloth and growth
 

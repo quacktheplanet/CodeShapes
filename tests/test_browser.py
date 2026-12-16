@@ -22,6 +22,18 @@ from codeshapes import language  # noqa: E402
 
 SOURCES = {
     "lamp (the template)": (language.TEMPLATE, [{}, {"height": 0.6, "shade_r": 0.25}, {"base_r": 0.2}]),
+    "a closed outline turned part of the way round, capped at both ends": ("""
+param turn 270 30 350
+param inner 0.02 0.005 0.04
+part ring
+  profile
+    move inner, 0
+    line 0.05, 0
+    line 0.05, 0.01   as edge
+    line inner, 0.01
+    close
+  revolve degrees turn
+""", [{}, {"turn": 45, "inner": 0.005}, {"turn": 350}]),
     "bottle, touching the axis": ("""
 param h 0.3 0.1 1
 param neck 0.02 0.01 0.05
@@ -751,6 +763,7 @@ CSG_SOURCES = {
     "bevel: a pocket's inside edges filled, its floor corners with a patch": _BOX + _POCKET + "finish\n  bevel pocket concave 0.004 segments 4\n",
     "bevel: a box with a pocket, every edge inside and out": _BOX + _POCKET + "finish\n  bevel 0.003 segments 3\n",
     "bevel: an upright rounded by name, then the top's outline by cap, which now goes round it": _BOX.replace("line 0.1, 0.06\n", "line 0.1, 0.06  as back\n") + "finish\n  bevel back 0.01 segments 6\n  bevel cap top 0.003 segments 1\n",
+    "bevel: a part turn of a ring, its two flat ends' outlines by cap and its named loop": "part ring\n  profile\n    move 0.02, 0\n    line 0.05, 0\n    line 0.05, 0.01   as edge\n    line 0.02, 0.01\n    close\n  revolve degrees 270\nfinish\n  bevel edge 0.002 segments 2\n  bevel cap 0.001 segments 1\n",
     "bevel: the outlines of the flat ends (cap), then every outside corner": _BOX + "finish\n  bevel cap 0.002\n  bevel convex 0.001 segments 1\n",
     "bevel: a named corner's edge (as), with a hole elsewhere": _BOX.replace("line 0.1, 0.06\n", "line 0.1, 0.06  as back\n") + _HOLE + "finish\n  bevel back 0.004 segments 3\n",
     "bevel: a named loop on a revolve, bevelled by the part itself": "part ring\n  profile\n    move 0.02, 0\n    line 0.05, 0\n    line 0.05, 0.01   as edge\n    line 0.02, 0.01\n    close\n  revolve\n  bevel edge 0.002 segments 2\n",

@@ -952,7 +952,7 @@ function revolve(profile, segments = 48, degrees = 360, axis = "z", cap = true) 
     }
   }
   let solid = new Solid(orient(raw, axis), stitch(rings, n, full, profile.closed), [], [], namesTraced(names, rings, n, full));
-  if (cap && !profile.closed && !full) {
+  if (cap && !full) {
     addCap(solid, range(n), false);
     addCap(solid, range(n, (rings - 1) * n), true);
   }
