@@ -22,11 +22,8 @@ import numpy as np
 
 from .expr import ExprError
 
-NOT_YET = ("cap",)          # needs the solid to remember which command made each face
-
-
 class NotBuiltYet(ExprError):
-    """A way of picking edges that only the Blender host builds so far."""
+    """A way of picking edges that isn't built: the bevel is left off, with a note."""
 
 
 def _unit(v):
@@ -67,9 +64,43 @@ def find_edges(points, tris, owner):
             "convex": convex, "along": along}
 
 
-def pick(edges, names, angle, parts):
+def on_named(points, edges, keep, name, parts):
+    """Which of the edges still in `keep` lie along an edge a part carries under `name` (an
+    `as` name, or `cap`). A part's named edges are index pairs into its own mesh, from before
+    any boolean; after the booleans the same edge may be in pieces, or partly cut away. So the
+    test is where the edge is: both its ends on one of the named edges, and both its faces
+    from the part that named it (a rim a boolean cut through that edge is not the edge)."""
+    out = np.zeros(len(keep), bool)
+    extent = float(np.ptp(points, axis=0).max()) or 1.0
+    reach = 1e-6 * extent
+    for index, part in enumerate(parts):
+        pairs = part.solid.tags.get(name)
+        if not pairs or (name == "cap" and part.mode != "add"):
+            continue
+        mine = np.nonzero(keep & ~out & (edges["o1"] == index) & (edges["o2"] == index))[0]
+        if not len(mine):
+            continue
+        pairs = np.asarray(sorted(pairs), np.int64)
+        verts = np.asarray(part.solid.verts, np.float64)
+        start, run = verts[pairs[:, 0]], verts[pairs[:, 1]] - verts[pairs[:, 0]]
+        length2 = np.maximum((run * run).sum(axis=1), 1e-300)
+
+        def away(p):                                  # (points, named edges): distance from each to each
+            t = np.clip(((p[:, None, :] - start[None]) * run[None]).sum(axis=2) / length2[None], 0.0, 1.0)
+            gap = p[:, None, :] - (start[None] + t[..., None] * run[None])
+            return np.sqrt((gap * gap).sum(axis=2))
+        step = max(1, 2_000_000 // len(pairs))
+        for at in range(0, len(mine), step):
+            some = mine[at:at + step]
+            near = (away(points[edges["a"][some]]) <= reach) & (away(points[edges["b"][some]]) <= reach)
+            out[some] = near.any(axis=1)
+    return out
+
+
+def pick(edges, names, angle, parts, points=None):
     """Which edges a bevel's names pick (a bool for each). Names only narrow the edges that
-    turn by `angle` or more; with no names, all of those."""
+    turn by `angle` or more; with no names, all of those. `points` are the mesh's own, for
+    the names that go by where an edge is (`cap`, and names given with `as`)."""
     real = edges["turn"] >= float(angle)
     keep = real.copy()
     modes = np.array([p.mode != "add" for p in parts] + [False])
@@ -97,10 +128,10 @@ def pick(edges, names, angle, parts):
             keep &= (o1 != o2) & (cuts if name == "cut" else ~cuts)
         elif name in by_name:
             keep &= np.isin(o1, by_name[name]) | np.isin(o2, by_name[name])
-        elif name in NOT_YET:
-            raise NotBuiltYet(f"bevel {name}: picking edges by `{name}` is not built yet")
+        elif points is not None:                   # `cap`, or a name given with `as`
+            keep &= on_named(points, edges, keep, name, parts)
         else:
-            raise NotBuiltYet(f"bevel {name}: picking edges by an `as` name is not built yet")
+            raise NotBuiltYet(f"bevel {name}: picking edges by name needs the mesh's points")
     return keep
 
 
@@ -150,7 +181,7 @@ def bars(points, tris, owner, spec, parts):
     (the next piece of a round rim, the next side of a hexagon), a square end would leave a
     ridge between the two bars, so each runs on just far enough to meet the other at a mitre."""
     edges = find_edges(points, tris, owner)
-    chosen = np.nonzero(pick(edges, spec.get("select"), spec.get("angle", 30.0), parts))[0]
+    chosen = np.nonzero(pick(edges, spec.get("select"), spec.get("angle", 30.0), parts, points))[0]
     width, segments = float(spec["width"]), max(1, int(spec.get("segments", 2)))
     if width <= 0 or not len(chosen):
         return []

@@ -225,10 +225,11 @@ dropped (they would only add rings); `profile keep` keeps them.
 ## Picking edges to bevel
 
 > **Status:** `bevel` is built when a shape is exported and on the live page, for every name
-> in the table except `cap` and names given with `as`; those two are built only by the Blender
-> host ([CodeNodes](https://github.com/quacktheplanet/CodeNodes)) so far. Elsewhere a bevel
-> that uses one is left off, and a note names its line. `round` and `chamfer` in profiles are
-> built everywhere.
+> in the table. `round` and `chamfer` in profiles are built everywhere.
+>
+> A name given with `as`, and `cap`, pick an edge by where it is: the pieces of the named edge
+> that are still there after the booleans, with both faces from the part that named it. A rim
+> that a cut leaves across a named edge is not part of it (`cut` picks those).
 >
 > The package cuts a bevel with the boolean engine: a bar is removed along each outside edge,
 > or added along each inside one. Where three bevelled edges meet, the corner is where the

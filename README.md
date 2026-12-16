@@ -4,7 +4,10 @@
 should change, and Code Shapes builds a clean mesh from it: in Python, on the command line, or
 live in a web page.
 
-![A plant pot on a live page: sliders and the model's source on the left, the model on the right](docs/images/playground.jpg)
+**[Try it in your browser](https://quacktheplanet.github.io/CodeShapes/)**: eleven models to pick
+from, each with sliders and its source to edit. Nothing to install.
+
+[![A plant pot on a live page: sliders and the model's source on the left, the model on the right](docs/images/playground.jpg)](https://quacktheplanet.github.io/CodeShapes/)
 
 This is the whole plant pot in the picture:
 
@@ -206,10 +209,12 @@ tests, but few people have used it yet, so expect rough edges.
 
 What it does not do yet:
 
-- **Bevels are new and partial.** `bevel` is built when you export and on the live page,
-  picked by `sharp`, `vertical`, `horizontal`, `top`, `bottom`, `convex`, `concave`, `cut`,
-  `join` or a part's name. Picking by `cap` or by an `as` name isn't built yet: such a bevel
-  is left off, with a note naming the line.
+- **Bevels are new.** `bevel` is built when you export and on the live page, picked by every
+  name the language has. Where three bevelled edges meet, the corner is where the three cuts
+  cross, not a rounded patch.
+- **A closed outline revolved part of the way round is left open** at its two ends, so it
+  can't be cut or bevelled. A full turn, or an open outline that starts and ends on the axis,
+  is fine.
 - **The live page shows plain colours only.** It doesn't draw looks that change from place to
   place, or roughness and metal; export a `.glb` to see those.
 - **Baking occlusion takes a while**: 9 to 15 seconds for a 256-texel map of the examples,
