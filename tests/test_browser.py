@@ -7,6 +7,7 @@ precision), same faces in the same order. And a mistake is reported on the same 
 """
 import json
 import os
+import pathlib
 import shutil
 import subprocess
 import sys
@@ -782,7 +783,7 @@ def csg_parity(node):
         with open(os.path.join(work, "cases.json"), "w", encoding="utf-8") as fh:
             json.dump(CSG_SOURCES, fh)
         subprocess.run([node, os.path.join(work, "run.mjs"), os.path.join(ROOT, "codeshapes", "shapes.js"),
-                        "file://" + os.path.abspath(module), os.path.join(work, "cases.json"),
+                        pathlib.Path(module).resolve().as_uri(), os.path.join(work, "cases.json"),
                         os.path.join(work, "out.json")], check=True)
         with open(os.path.join(work, "out.json"), encoding="utf-8") as fh:
             got = json.load(fh)
