@@ -7,6 +7,8 @@ import math
 import os
 import sys
 
+import numpy as np
+
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -65,9 +67,11 @@ def cm3(result):
 def test_volumes():
     plain = built(BOX)
     check(abs(cm3(plain) - 240) < 1e-4, "a 100 x 60 x 40 mm box holds 240 cm3")
-    # twelve 5 mm chamfers take 12.5 mm2 x 800 mm, less what three share at each of 8 corners
-    check(abs(cm3(built(BOX + "finish\n  bevel 0.005 segments 1\n")) - 230.75) < 1e-3,
-          "chamfering every edge by 5 mm leaves 230.75 cm3")
+    # twelve 5 mm chamfers: 12.5 mm2 along each edge between its corners (800 - 24 x 5 mm in all),
+    # and at each of the 8 corners a 5 mm cube cut flat through three of its corners, which keeps a sixth of it
+    every = built(BOX + "finish\n  bevel 0.005 segments 1\n")
+    check(abs(cm3(every) - (240 - 12.5 * 680 / 1000 - 8 * (5 / 6) * 0.125)) < 1e-3 and len(every.tris) == 44,
+          f"chamfering every edge by 5 mm leaves {cm3(every):.4f} cm3: each corner is cut flat, in 44 triangles and no more")
     # a round in 3 pieces takes w2 - (3/4) w2 = 6.25 mm2 off each of the four 40 mm uprights
     check(abs(cm3(built(BOX + "finish\n  bevel vertical 0.005 segments 3\n")) - 239.0) < 1e-3,
           "rounding the four uprights in three pieces leaves 239 cm3")
@@ -142,6 +146,76 @@ def test_picking():
           f"a named loop on a revolve: a 2 mm chamfer all the way round the outer top edge ({gone:.4f} cm3)")
 
 
+POCKET = ("part pocket subtract\n  profile\n    move 0.02, 0.01\n    line 0.08, 0.01\n    line 0.08, 0.05\n    line 0.02, 0.05\n"
+          "    close\n  extrude 0.03\n  translate z 0.02\n")
+
+
+def test_corners():
+    # a box with every edge and corner rounded to radius r, worked out exactly
+    a, b, c, r = 0.1, 0.06, 0.04, 0.005
+    true = ((a - 2 * r) * (b - 2 * r) * (c - 2 * r) + 2 * r * ((a - 2 * r) * (b - 2 * r) + (b - 2 * r) * (c - 2 * r) + (a - 2 * r) * (c - 2 * r))
+            + math.pi * r * r * (a + b + c - 6 * r) + 4 / 3 * math.pi * r ** 3) * 1e6
+    got = [cm3(built(BOX + f"finish\n  bevel 0.005 segments {n}\n")) for n in (2, 4, 16)]
+    check(got[0] < got[1] < got[2] < true and true - got[2] < 0.03,
+          f"rounding every edge: the more segments, the closer to a truly round-cornered box "
+          f"({got[0]:.3f}, {got[1]:.3f}, {got[2]:.3f} cm3 against {true:.3f})")
+    result = built(BOX + "finish\n  bevel 0.005 segments 8\n")
+    v = result.verts.astype(float)
+    near = v[(v < 0.005 - 1e-7).all(axis=1)]                       # the corner at the origin
+    off = np.abs(np.linalg.norm(near - 0.005, axis=1) - 0.005)
+    check(len(near) == 21 and off.max() < 1e-6 and result.genus == 0,
+          f"every point inside a corner's patch is on a ball of the bevel's radius, centred that far in (all {len(near)} of them, within {off.max():.0e} m)")
+    edge_on = v[(np.abs(v[:, 0] - 0.005) < 1e-7) & (v[:, 1] < 0.005) & (v[:, 2] < 0.005)]
+    check(len(edge_on) == 9, "the patch meets each bar along the bar's own arc: the same 9 points, no seam")
+    # inside corners: a pocket 2 cm deep; its floor's 4 corners are filled the same way
+    w = 0.004
+    filled = cm3(built(BOX + POCKET + f"finish\n  bevel pocket concave {w} segments 1\n")) - cm3(built(BOX + POCKET))
+    want = ((w * w / 2) * (2 * (0.06 + 0.04) - 8 * w) + (w * w / 2) * 4 * (0.02 - w) + 4 * (5 / 6) * w ** 3) * 1e6
+    check(abs(filled - want) < 1e-4, f"a pocket's inside edges filled with a 4 mm chamfer add {filled:.4f} cm3: strips along the edges and a flat-cut cube in each floor corner")
+    both = built(BOX + POCKET + "finish\n  bevel 0.003 segments 3\n")
+    check(both.genus == 0 and not both.notes, "inside and outside corners together still make one closed solid")
+    # a pocket's rim: its corners are filled first, so the rim's bevel goes round each filling
+    for n in (1, 5):
+        rim = built(BOX + POCKET + f"finish\n  bevel 0.004 segments {n}\n")
+        v = rim.verts.astype(float)
+        lip = v[(v[:, 2] > 0.04 - 1e-7) & (v[:, 0] > 0.015) & (v[:, 0] < 0.085) & (v[:, 1] > 0.005) & (v[:, 1] < 0.055)]
+        # the top face's inner outline is the pocket's, 4 mm further out, with its corners rounded to 8 mm
+        inner = np.maximum(np.abs(lip[:, 0] - 0.05) - 0.03 + 0.004, 0) ** 2 + np.maximum(np.abs(lip[:, 1] - 0.03) - 0.02 + 0.004, 0) ** 2
+        check(rim.genus == 0 and len(lip) >= 8 and np.abs(np.sqrt(inner) - 0.008).max() < (0.0035 if n == 1 else 2e-4)
+              and np.allclose(np.sort(lip[:, 0] - 0.05), np.sort(0.05 - lip[:, 0]), atol=1e-7),
+              f"a pocket bevelled all over, {n} segment{'s' if n > 1 else ''}: the top face's inner outline is the pocket's, "
+              f"4 mm out, going round each corner ({len(lip)} points, the same on both sides)")
+    named = BOX.replace("line 0.1, 0.06\n", "line 0.1, 0.06   as back\n") + "finish\n  bevel back 0.01 segments 6\n"
+    check(abs(cm3(built(named + "  bevel cap top 0.003 segments 1\n")) - cm3(built(named + "  bevel top 0.003 segments 1\n"))) < 1e-9,
+          "`cap` goes by the flat end's plane: after an upright is rounded, its outline follows the round, as `top` does")
+    # bars that follow one another are one mitred tool: a square hole's rim, 2 mm chamfer. What goes
+    # is what lies between the hole and a pyramid's stump that is 2 mm wider all round at the top.
+    hole = ("part hole subtract\n  profile\n    move 0.03, 0.02\n    line 0.05, 0.02\n    line 0.05, 0.04\n"
+            "    line 0.03, 0.04\n    close\n  extrude 0.1\n  translate z -0.03\n")
+    w = 0.002
+    stump = (w / 3 * ((0.02 + 2 * w) ** 2 + 0.02 ** 2 + (0.02 + 2 * w) * 0.02) - 0.02 ** 2 * w) * 1e6
+    rimmed = cm3(built(BOX + hole)) - cm3(built(BOX + hole + "finish\n  bevel cut top 0.002 segments 1\n"))
+    check(abs(rimmed - stump) < 1e-5, f"a square hole's top rim chamfered: the four cuts meet at true mitres in its corners ({rimmed:.6f} cm3)")
+    pocketed = built(BOX + POCKET + "finish\n  bevel 0.004 segments 1\n")
+    check(len(pocketed.tris) == 100, "a box with a pocket, chamfered all over, comes out in 100 triangles: no slivers where tools meet")
+    # a straight edge that a boolean has cut into pieces is still one edge to a bevel
+    notch = ("part notch subtract\n  profile\n    move 0.04, 0.05\n    line 0.06, 0.05\n    line 0.06, 0.07\n    line 0.04, 0.07\n"
+             "    close\n  extrude 0.01\n  translate z -0.005\n")
+    whole = cm3(built(BOX)) - cm3(built(BOX + "finish\n  bevel top 0.004 segments 1\n"))
+    split = cm3(built(BOX + notch)) - cm3(built(BOX + notch + "finish\n  bevel top 0.004 segments 1\n"))
+    check(abs(whole - split) < 1e-6, "a notch low on one side splits the faces above it, and the top's bevel is the same to the last digit shown")
+    # where there is no room for a corner piece the three cuts cross, as before
+    thin = built(BOX.replace("extrude 0.04", "extrude 0.005") + "finish\n  bevel 0.003 segments 2\n")
+    check(thin.genus == 0 and thin.volume > 0, "a plate too thin for corner pieces (5 mm, 3 mm bevels) is still bevelled, with the cuts crossing")
+    # a corner where only two picked edges meet is a mitre, not a patch
+    top = built(BOX + "finish\n  bevel top 0.004 segments 1\n")
+    check(abs(cm3(top) - (240 - (320 * 8 - 4 * 4 ** 3 / 3) / 1000)) < 1e-3,
+          "a corner where only two picked edges meet stays a plain mitre: the same volume as two chamfers crossing")
+    mesh = export.build(parse(BOX + "finish\n  bevel 0.005 segments 4\n"))
+    info = mesh.atlas()[4]
+    check(info["stretch"] < 0.02, f"the UV layout takes the corner pieces in its stride ({info['stretch'] * 100:.1f}% stretch)")
+
+
 def test_examples():
     for name, tail in (("knob", "finish\n  bevel 0.0003 segments 2\n"), ("fitting", "finish\n  bevel 0.001 segments 2\n"),
                        ("housing", "finish\n  bevel 0.0005 segments 2\n"), ("gear", "finish\n  bevel 0.0003 segments 2\n"),
@@ -168,6 +242,7 @@ def test_examples():
 def main():
     test_volumes()
     test_picking()
+    test_corners()
     test_examples()
     print(f"\nAll {_checks} checks passed.")
 

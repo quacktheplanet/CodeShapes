@@ -737,6 +737,8 @@ _ELL = ("part ell\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.04
         "    line 0, 0.1\n    close\n  extrude 0.03\n")
 _HOLE = ("part hole subtract\n  profile\n    move 0.03, 0.02\n    line 0.05, 0.02\n    line 0.05, 0.04\n    line 0.03, 0.04\n"
          "    close\n  extrude 0.1\n  translate z -0.03\n")
+_POCKET = ("part pocket subtract\n  profile\n    move 0.02, 0.01\n    line 0.08, 0.01\n    line 0.08, 0.05\n    line 0.02, 0.05\n"
+           "    close\n  extrude 0.03\n  translate z 0.02\n")
 CSG_SOURCES = {
     "bevel: every edge of a box chamfered": _BOX + "finish\n  bevel 0.005 segments 1\n",
     "bevel: a box's uprights rounded, then its top chamfered": _BOX + "finish\n  bevel vertical 0.005 segments 3\n  bevel top 0.002 segments 1\n",
@@ -745,6 +747,10 @@ CSG_SOURCES = {
     "bevel: the rims a hole left, and the part's own bevel": _BOX + "  bevel bottom 0.003 segments 2\n" + _HOLE + "finish\n  bevel cut 0.001 segments 2\n",
     "bevel: picked by a part's name, with an angle": _BOX + _HOLE + "finish\n  bevel hole vertical 0.002 segments 3 angle 45\n",
     "bevel: every edge of the hole, inside corners and rims": _BOX + _HOLE + "finish\n  bevel hole 0.002 segments 3\n",
+    "bevel: every edge of a box rounded, with a round patch at each corner": _BOX + "finish\n  bevel 0.005 segments 3\n",
+    "bevel: a pocket's inside edges filled, its floor corners with a patch": _BOX + _POCKET + "finish\n  bevel pocket concave 0.004 segments 4\n",
+    "bevel: a box with a pocket, every edge inside and out": _BOX + _POCKET + "finish\n  bevel 0.003 segments 3\n",
+    "bevel: an upright rounded by name, then the top's outline by cap, which now goes round it": _BOX.replace("line 0.1, 0.06\n", "line 0.1, 0.06  as back\n") + "finish\n  bevel back 0.01 segments 6\n  bevel cap top 0.003 segments 1\n",
     "bevel: the outlines of the flat ends (cap), then every outside corner": _BOX + "finish\n  bevel cap 0.002\n  bevel convex 0.001 segments 1\n",
     "bevel: a named corner's edge (as), with a hole elsewhere": _BOX.replace("line 0.1, 0.06\n", "line 0.1, 0.06  as back\n") + _HOLE + "finish\n  bevel back 0.004 segments 3\n",
     "bevel: a named loop on a revolve, bevelled by the part itself": "part ring\n  profile\n    move 0.02, 0\n    line 0.05, 0\n    line 0.05, 0.01   as edge\n    line 0.02, 0.01\n    close\n  revolve\n  bevel edge 0.002 segments 2\n",
@@ -899,12 +905,13 @@ def csg_parity(node):
             # A filled inside corner's bar ends flat against a face of the solid. Which part
             # owns that hair-thin shared strip, and how the flat faces round it are cut into
             # triangles, can come out differently in the two engines; the solid is the same
-            # (volume and area to seven figures: the corners are stored as 32-bit numbers).
+            # (volume to seven figures and area to five: the corners are stored as 32-bit numbers,
+            # and the outside edges are found again on the filled shape).
             total = sum(areas_py.values())
             check(mine["genus"] == want.genus and abs(mine["volume"] - want.volume) <= 1e-7 * max(want.volume, 1e-12)
-                  and abs(sum(areas_js.values()) - total) <= 1e-7 * total and same_box
+                  and abs(sum(areas_js.values()) - total) <= 1e-5 * total and same_box
                   and all(abs(areas_js.get(k, 0.0) - areas_py[k]) <= 1e-4 * total for k in areas_py),
-                  f"booleans, {key}: the same solid in python and js — genus {want.genus}, volume and area to seven figures, bounds "
+                  f"booleans, {key}: the same solid in python and js — genus {want.genus}, volume to seven figures, area to five, bounds "
                   f"({len(want.tris)} and {len(mine['tris']) // 3} triangles)")
             continue
         check(len(mine["tris"]) // 3 == len(want.tris) and mine["genus"] == want.genus

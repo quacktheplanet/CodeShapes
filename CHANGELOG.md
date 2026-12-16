@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.12.0 (December 2026)
+
+Bevels come out the way a person would expect at corners and round rims. The package and the
+browser build do all of this the same way.
+
+- **Round corners.** Where three bevelled edges meet square to each other (the corner of a
+  box, the floor corner of a pocket), a corner piece joins the three bars into one tool, and
+  the corner is a patch of a ball whose borders are the bars' own arcs. With one segment it
+  is cut flat. Before, the three cuts crossed and left a peak. A box chamfered all over is now
+  44 triangles.
+- **Rims are mitred.** Bars that follow one another are one tool, sharing a cross-section on
+  the plane that halves each bend. A square hole's rim used to be left uncut in its corners;
+  now the four cuts meet at true mitres. Edges that a boolean has cut into pieces are treated
+  as one edge, so the result no longer depends on how the engine split them.
+- **Inside corners first.** Inside corners are filled, then the outside edges are found again
+  on the filled shape. A pocket's rim now goes round its filled corners instead of cutting
+  into them.
+- **`cap` goes by the flat end's plane**, so after another bevel has rounded an end's corners
+  its outline is still found, round the new corners too.
+- Far fewer triangles: the bevelled housing went from 15,942 to 3,222, the fitting from
+  18,944 to 5,864.
+- For code that calls `bevel` directly: `bevel.bars` returns each tool as a dict, and
+  `bevel.plan` also returns what a second pass needs.
+
 ## 0.11.0 (December 2026)
 
 - **Bevels can pick by `cap` and by names given with `as`**, in the package and on the live
