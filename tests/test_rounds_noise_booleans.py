@@ -1,14 +1,13 @@
-"""Code Shapes v3: rounds and chamfers, rounded extrude ends, noise, and booleans anywhere.
+"""Rounds and chamfers, rounded extrude ends, noise, and booleans anywhere.
 
-    python tests/test_shapes_v3.py          (no Blender needed; the boolean checks need
-                                             `pip install manifold3d` and are skipped without it)
+    python tests/test_rounds_noise_booleans.py          (the boolean checks need `pip install manifold3d`
+                                                       and are skipped without it)
 
 Corners are rounded in 2D before a profile is swept, so a round is an exact circular arc
 that meets both edges tangentially. `extrude ... round r` rounds both end outlines. noise()
 and voronoi() are ExpressNode's reference definitions, so the same numbers come out of
 Python, the browser and ExpressNode's GPU backends.
 """
-import importlib.util
 import math
 import os
 import sys
@@ -16,10 +15,8 @@ import sys
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-pkg = importlib.util.module_from_spec(importlib.util.spec_from_loader("codenodes", loader=None, is_package=True))
-pkg.__path__ = [os.path.join(ROOT, "codenodes")]
-sys.modules["codenodes"] = pkg
-from codenodes.shapes import csg, expr, language, report, solids  # noqa: E402
+sys.path.insert(0, ROOT)
+from codeshapes import csg, expr, language, report, solids  # noqa: E402
 
 _checks = 0
 
@@ -266,7 +263,7 @@ part rock
           "a noisy profile revolves closed, and its roughness slider keeps the topology")
 
 
-# ---- booleans without Blender -----------------------------------------------------------
+# ---- booleans -----------------------------------------------------------
 
 FITTING = """
 param holes 4 0 8
@@ -297,7 +294,7 @@ part bolt subtract
 
 def test_csg():
     if not csg.available():
-        print("  skip: booleans without Blender (pip install manifold3d)")
+        print("  skip: booleans (pip install manifold3d)")
         return
     parts = language.parse(FITTING).build_parts()
     res = csg.combine(parts)

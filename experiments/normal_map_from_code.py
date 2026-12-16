@@ -1,7 +1,7 @@
 """Experiment: a normal map straight from Code Shape code. No high-poly mesh, no cage, no rays,
 no Blender.
 
-    python examples/experiments/normal_map_from_code.py out_dir
+    python experiments/normal_map_from_code.py out_dir
 
 The idea being tested (see docs/design.md). In a traditional bake the low-poly and high-poly
 models are two unrelated meshes, so a baker shoots rays from one to find the other, and a cage
@@ -13,7 +13,6 @@ It writes three .glb files from one shape: the low-poly mesh, the same mesh with
 normal map (tangents included), and the real displaced geometry for comparison. This is a
 proof of the idea, not the feature: it handles one `surface` with one detail function.
 """
-import importlib.util
 import json
 import os
 import struct
@@ -22,11 +21,9 @@ import zlib
 
 import numpy as np
 
-ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-pkg = importlib.util.module_from_spec(importlib.util.spec_from_loader("codenodes", loader=None, is_package=True))
-pkg.__path__ = [os.path.join(ROOT, "codenodes")]
-sys.modules.setdefault("codenodes", pkg)
-from codenodes.shapes import expr, language, solids  # noqa: E402
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from codeshapes import expr, language, solids  # noqa: E402
 
 SOURCE = """
 param rough 0.006 0 0.012

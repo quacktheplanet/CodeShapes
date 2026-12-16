@@ -1,23 +1,19 @@
 """Curves as code: def, points, follow, spline and repeat.
 
-    python tests/test_shapes_curves.py          (no Blender needed)
+    python tests/test_curves.py
 
 `def` names maths, and a def whose body is a point `(x, y)` is a curve: `follow` walks it.
 `spline` draws a centripetal Catmull-Rom curve through points, and `repeat` runs the
-indented lines under it once per round. The same code runs in the browser (test_shape_js)
-and as Geometry Nodes (test_shape_nodes_blender).
+indented lines under it once per round. The same code runs in the browser (test_browser).
 """
-import importlib.util
 import os
 import sys
 
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-pkg = importlib.util.module_from_spec(importlib.util.spec_from_loader("codenodes", loader=None, is_package=True))
-pkg.__path__ = [os.path.join(ROOT, "codenodes")]
-sys.modules["codenodes"] = pkg
-from codenodes.shapes import expr, language, solids  # noqa: E402
+sys.path.insert(0, ROOT)
+from codeshapes import expr, language, solids  # noqa: E402
 
 _checks = 0
 EPS = 1e-7          # solids store float32 vertices

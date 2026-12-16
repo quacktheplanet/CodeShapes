@@ -1,15 +1,13 @@
 """Finishing a part: displace (with refine), distance to another part, relax.
 
-    python tests/test_shapes_finish.py          (no Blender needed)
+    python tests/test_finish.py
 
 `displace amount [refine k]` moves every vertex along its normal by maths of x, y and z;
 `refine k` first splits each face k times (simple subdivision: the shape doesn't change).
 In that maths, `distance(other)` is how far the vertex is from a part written above.
 `relax n [strength w]` evens the mesh out: n rounds of moving each vertex toward the middle
-of its neighbours. The same code runs in the browser (test_shape_js) and as Geometry Nodes
-(test_shape_nodes_blender).
+of its neighbours. The same code runs in the browser (test_browser).
 """
-import importlib.util
 import math
 import os
 import sys
@@ -17,10 +15,8 @@ import sys
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-pkg = importlib.util.module_from_spec(importlib.util.spec_from_loader("codenodes", loader=None, is_package=True))
-pkg.__path__ = [os.path.join(ROOT, "codenodes")]
-sys.modules["codenodes"] = pkg
-from codenodes.shapes import language, solids  # noqa: E402
+sys.path.insert(0, ROOT)
+from codeshapes import language, solids  # noqa: E402
 
 _checks = 0
 

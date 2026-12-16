@@ -1,6 +1,6 @@
 """The JavaScript shape language builds exactly what the Python one does.
 
-    python tests/test_shape_js.py          (needs numpy and node; no Blender)
+    python tests/test_browser.py          (needs node on the PATH)
 
 Every command, at the defaults and at other slider values: same vertices (to float32
 precision), same faces in the same order. And a mistake is reported on the same line.
@@ -17,7 +17,7 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 sys.modules.setdefault("bpy", None)          # the shapes package never needs it
-from codenodes.shapes import language  # noqa: E402
+from codeshapes import language  # noqa: E402
 
 SOURCES = {
     "lamp (the template)": (language.TEMPLATE, [{}, {"height": 0.6, "shade_r": 0.25}, {"base_r": 0.2}]),
@@ -627,14 +627,14 @@ def main():
         except language.ShapeError as exc:
             expected[f"error: {name}"] = str(exc)
 
-    work = tempfile.mkdtemp(prefix="codenodes_shapejs_")
+    work = tempfile.mkdtemp(prefix="codeshapes_js_")
     try:
         script = os.path.join(work, "run.js")
         with open(script, "w", encoding="utf-8") as fh:
             fh.write(NODE_SCRIPT)
         with open(os.path.join(work, "cases.json"), "w", encoding="utf-8") as fh:
             json.dump(cases, fh)
-        subprocess.run([node, script, os.path.join(ROOT, "codenodes", "shapes", "shapes.js"),
+        subprocess.run([node, script, os.path.join(ROOT, "codeshapes", "shapes.js"),
                         os.path.join(work, "cases.json"), os.path.join(work, "out.json")], check=True)
         with open(os.path.join(work, "out.json"), encoding="utf-8") as fh:
             got = json.load(fh)
@@ -731,9 +731,9 @@ part block intersect
 """,
 }
 
-with open(os.path.join(ROOT, "examples", "shapes", "column.shape"), encoding="utf-8") as _fh:
+with open(os.path.join(ROOT, "examples", "column.shape"), encoding="utf-8") as _fh:
     CSG_SOURCES["twisted column (a surface with a bore cut)"] = _fh.read()
-with open(os.path.join(ROOT, "examples", "shapes", "stone.shape"), encoding="utf-8") as _fh:
+with open(os.path.join(ROOT, "examples", "stone.shape"), encoding="utf-8") as _fh:
     SOURCES["example: stone (displace by distance, relax)"] = (_fh.read(), [{}, {"rough": 0.012, "grain": 60, "soften": 12, "fade": 0.04}])
 
 CSG_NODE = r"""
@@ -769,19 +769,19 @@ def csg_parity(node):
     WebAssembly): the same solid — genus, triangle count, volume, each part's area and the
     bounds. (The two builds can keep different points along a straight edge, or split a
     flat region along different diagonals; the surface is the same.)"""
-    from codenodes.shapes import csg
-    module = os.environ.get("CODENODES_MANIFOLD_JS") or os.path.join(ROOT, "node_modules", "manifold-3d", "manifold.js")
+    from codeshapes import csg
+    module = os.environ.get("CODESHAPES_MANIFOLD_JS") or os.path.join(ROOT, "node_modules", "manifold-3d", "manifold.js")
     if not csg.available() or not os.path.exists(module):
         print("  skipped: boolean parity (needs `pip install manifold3d` and manifold-3d from npm; "
-              "set CODENODES_MANIFOLD_JS to its manifold.js)")
+              "set CODESHAPES_MANIFOLD_JS to its manifold.js)")
         return
-    work = tempfile.mkdtemp(prefix="codenodes_csgjs_")
+    work = tempfile.mkdtemp(prefix="codeshapes_csgjs_")
     try:
         with open(os.path.join(work, "run.mjs"), "w", encoding="utf-8") as fh:
             fh.write(CSG_NODE)
         with open(os.path.join(work, "cases.json"), "w", encoding="utf-8") as fh:
             json.dump(CSG_SOURCES, fh)
-        subprocess.run([node, os.path.join(work, "run.mjs"), os.path.join(ROOT, "codenodes", "shapes", "shapes.js"),
+        subprocess.run([node, os.path.join(work, "run.mjs"), os.path.join(ROOT, "codeshapes", "shapes.js"),
                         "file://" + os.path.abspath(module), os.path.join(work, "cases.json"),
                         os.path.join(work, "out.json")], check=True)
         with open(os.path.join(work, "out.json"), encoding="utf-8") as fh:
@@ -823,4 +823,14 @@ def csg_parity(node):
                   f"({len(polys)} and {len(mine['polys'])}; the triangles differ, so holed faces may split differently)")
 
 
-main()
+def test_browser_matches_python():
+    if shutil.which("node") is None:
+        import pytest
+        pytest.skip("node is not installed")
+    main()
+    assert not _failed
+
+
+if __name__ == "__main__":
+    main()
+    sys.exit(1 if _failed else 0)

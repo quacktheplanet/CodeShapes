@@ -1,0 +1,175 @@
+# Code Shapes
+
+**3D models written as text.** Describe a part in a few lines, with sliders for the sizes that
+should change, and Code Shapes builds a clean mesh from it: in Python, on the command line, or
+live in a web page.
+
+![A plant pot on a live page: sliders and the model's source on the left, the model on the right](docs/images/playground.jpg)
+
+This is the whole plant pot in the picture:
+
+```
+# Plant pot: a turned wall with a rounded rim and a drain hole
+param height 0.09 0.05 0.16     # Height
+param rim    0.05 0.03 0.08     # Rim radius
+param wall   0.004 0.002 0.008  # Wall thickness
+
+part pot
+  profile
+    move 0, 0
+    line rim * 0.7, 0                round 0.004
+    line rim, height                 round wall * 0.45
+    line rim - wall, height          round wall * 0.45
+    line rim * 0.7 - wall, wall      round 0.003
+    line 0, wall
+    close
+  revolve
+
+part drain subtract
+  profile
+    move 0, -0.01
+    line 0.006, -0.01
+    line 0.006, wall + 0.01
+    line 0, wall + 0.01
+    close
+  revolve
+```
+
+Each `param` is a slider (default, minimum, maximum). A `profile` is a 2D outline; `revolve`
+spins it into a solid. The second part is subtracted from the first, which drills the hole.
+Every number can be maths, so `rim * 0.7` follows the slider.
+
+## Who it is for
+
+- **People who want a 3D model without learning a 3D program.** A shape is a short text file.
+  You can read it, change a number, and see what happens.
+- **People who make families of parts**: knobs, gears, brackets, housings, pots. One file covers
+  every size, because the sizes are sliders.
+- **Tools and assistants that generate models.** The language is small and can't run code, so
+  a shape from anywhere is safe to build.
+
+## Try it
+
+Code Shapes needs Python 3.10 or newer. It isn't on PyPI yet, so install it from a copy of this
+repository:
+
+```
+git clone https://github.com/quacktheplanet/CodeShapes
+cd CodeShapes
+pip install .
+```
+
+Then, from that folder:
+
+```
+codeshapes page examples/pot.shape -o pot.html     # a live page: open it in a browser
+codeshapes build examples/pot.shape -o pot.stl     # a file for a 3D printer
+codeshapes build examples/pot.shape -o tall.obj --set height=0.14
+codeshapes check examples/pot.shape                # measure it and report problems
+```
+
+- **`page`** writes one HTML file with the sliders, an editor for the source, and an OBJ
+  download. It rebuilds the model in the browser as you drag or type. The page loads three.js
+  and Manifold from the jsdelivr CDN, so the browser needs an internet connection to load them.
+- **`build`** writes `.obj` (metres, faces kept as quads and n-gons) or `.stl` (triangles, in
+  millimetres, which is what slicers expect).
+- **`check`** prints each part's size, face counts and whether it is closed, and warns about
+  parts that float free or cuts that remove nothing.
+
+## Examples
+
+![Ten example models: a knob, a pot, a twisted column, a stone on a plinth, a draped cloth, a gear, a vase, a flanged fitting, an electronics housing and a dish](docs/images/examples.jpg)
+
+The ten models above are in [`examples/`](examples/). Each is 15 to 35 lines.
+
+| file | what it shows |
+|---|---|
+| `pot.shape` | a profile, `revolve`, and a part that cuts another |
+| `knob.shape` | chamfers and rounds, grip flutes cut with `array` |
+| `gear.shape` | teeth drawn by a `repeat` loop and a `def` |
+| `vase.shape` | a `spline` through points, hollowed out |
+| `column.shape` | `surface`: one function of (u, v) that morphs and twists |
+| `fitting.shape` | bolt holes and a bore; a model with seven holes through it |
+| `housing.shape` | rounded box, vents and screw holes |
+| `pebble.shape` | an outline shaped by `noise` |
+| `stone.shape` | `displace` by noise, fading by `distance` to another part, then `relax` |
+| `cloth.shape` | `drape`: a sheet laid over a ball |
+
+`python tools/build_playground.py` puts all ten on one page.
+
+## Use it from Python
+
+```python
+from codeshapes import parse, export, page
+
+source = open("examples/pot.shape").read()
+shape = parse(source)
+
+mesh = export.build(shape, {"height": 0.12})    # slider values by name
+mesh.verts, mesh.polys, mesh.part_of_poly       # numpy points, faces, which part made each face
+export.write(mesh, "pot.stl")
+
+page.shape_page("pot.html", source, title="Plant pot")
+```
+
+A mistake in a shape raises `ExprError` with the line number and a suggestion, for example
+`line 4: 'lin' is not a shape command. Try: ...`.
+
+## How it works
+
+- **The mesh is constructed, not sampled.** Each command places vertices where its maths says.
+  Corners stay sharp, round parts get as many segments as their size needs, and flat ends are
+  single faces. There is no voxel grid and nothing to clean up afterwards.
+- **Sliders never change a part's layout.** How finely each curve is cut is worked out once, at
+  the sliders' default values. Moving a slider moves the vertices but keeps the same faces.
+- **Parts combine with real booleans.** Add, subtract and intersect are done by
+  [Manifold](https://github.com/elalish/manifold), which always returns a closed solid.
+- **Two builds that agree.** The language is implemented in Python (`codeshapes/`) and in
+  JavaScript (`codeshapes/shapes.js`, which the live page uses). The tests build the same shapes
+  with both and compare every vertex and face.
+
+## Status
+
+This is early software (version 0.1.0). The language and both builds are covered by automated
+tests, but few people have used it yet, so expect rough edges.
+
+What it does not do yet:
+
+- **`bevel` lines are not built** by this package or the live page. Use `round` and `chamfer`
+  in profiles instead; those are built everywhere.
+- **No UVs, materials or glTF export.** Output is geometry only, as OBJ or STL.
+- **No animation.** A shape depends on its sliders, not on time.
+
+The [roadmap](docs/roadmap.md) has the full list and the plan.
+
+## Documentation
+
+- [The language](docs/language.md): every command, with examples.
+- [Roadmap](docs/roadmap.md): what works, what is next, known limits.
+- [Design foundations](docs/design.md): where the project is heading and why (provenance,
+  automatic UVs, normal maps baked from code, one kernel with many hosts).
+
+## Use it in Blender
+
+[CodeNodes](https://github.com/quacktheplanet/CodeNodes) is a Blender add-on that includes Code
+Shapes. There, a shape is an object with live sliders, bevels are built, and a shape can be
+converted to native Geometry Nodes.
+
+## Development
+
+```
+pip install -e ".[test]"
+python -m pytest
+```
+
+`tests/test_browser.py` compares the JavaScript build with the Python one. It needs
+[Node.js](https://nodejs.org) on the PATH and is skipped without it. Its boolean checks also
+need the `manifold-3d` npm package: run `npm install manifold-3d` in this folder, or set
+`CODESHAPES_MANIFOLD_JS` to the path of its `manifold.js`.
+
+A change to the language goes into both `codeshapes/*.py` and `codeshapes/shapes.js`, with a
+case in `tests/test_browser.py` that holds them equal.
+
+## Licence
+
+GPL-3.0-or-later. See [LICENSE](LICENSE).

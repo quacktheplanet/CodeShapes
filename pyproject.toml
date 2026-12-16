@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codeshapes"
+description = "3D models written as text: a small language, a mesh kernel, and a live web page."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-3.0-or-later" }
+dependencies = ["numpy>=1.24", "manifold3d>=3.0"]
+dynamic = ["version"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+codeshapes = "codeshapes.__main__:main"
+
+[tool.setuptools]
+packages = ["codeshapes"]
+
+[tool.setuptools.package-data]
+codeshapes = ["shapes.js"]
+
+[tool.setuptools.dynamic]
+version = { attr = "codeshapes.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

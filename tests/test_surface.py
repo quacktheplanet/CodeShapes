@@ -1,14 +1,12 @@
 """Dynamic lofts: `surface`, a def of u (around) and v (along) that gives a 3D point.
 
-    python tests/test_shapes_surface.py          (no Blender needed)
+    python tests/test_surface.py
 
 `def hull(u, v) = (x, y, z)` then `surface hull` makes a grid of quads over u and v from 0 to
 1. Whether it closes around u or along v is worked out once, at the sliders' defaults, as
 are the counts (from `detail`, unless `around` / `along` give them). An end that shrinks to a
-point is welded; the open ends of a loop are capped. The same code runs in the browser
-(test_shape_js) and as Geometry Nodes (test_shape_nodes_blender).
+point is welded; the open ends of a loop are capped. The same code runs in the browser (test_browser).
 """
-import importlib.util
 import math
 import os
 import sys
@@ -16,10 +14,8 @@ import sys
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-pkg = importlib.util.module_from_spec(importlib.util.spec_from_loader("codenodes", loader=None, is_package=True))
-pkg.__path__ = [os.path.join(ROOT, "codenodes")]
-sys.modules["codenodes"] = pkg
-from codenodes.shapes import language, solids  # noqa: E402
+sys.path.insert(0, ROOT)
+from codeshapes import language, solids  # noqa: E402
 
 _checks = 0
 
@@ -60,7 +56,7 @@ def counts(solid):
     return len(solid.verts), len(polys), sorted({len(p) for p in polys})
 
 
-def test_shapes_of_each_kind():
+def test_kernel_of_each_kind():
     ball = parts(f"param r 0.05 0.02 0.1\n{BALL}\npart a\n  surface ball")[0].solid
     check(solids.is_closed(ball), "a ball closes: around u it meets itself, and both ends shrink to a point")
     _v, _f, sizes = counts(ball)
@@ -121,7 +117,7 @@ def test_planned_closing_and_poles():
     check(len(flat.verts) > len(tip.verts), "an end is a point only while it is one (checked at every build)")
 
 
-def test_shapes_with_the_rest():
+def test_kernel_with_the_rest():
     src = f"""
 param r 0.05 0.02 0.1
 {BALL}
@@ -137,7 +133,7 @@ part cut subtract
     close
   extrude 0.04
 """
-    from codenodes.shapes import csg
+    from codeshapes import csg
     try:
         built = language.parse(src).build_parts()
         result = csg.combine(built)

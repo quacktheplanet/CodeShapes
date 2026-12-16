@@ -2,6 +2,12 @@
 
 Written 14 December 2026. Status: **proposal**, with one part tested by experiment.
 
+> **Since this was written:** the kernel moved out of the CodeNodes repository into this one,
+> with its own package, command line and OBJ/STL export. That is the first half of foundation 4.
+> The Blender host and the Geometry Nodes backend stay in
+> [CodeNodes](https://github.com/quacktheplanet/CodeNodes), which ships a pinned copy of this
+> package. Where this page says "the add-on" or "Shape to Nodes", it means that host.
+
 [roadmap.md](roadmap.md) lists features. This page is about what sits under them: the few
 decisions that, made well, mean we stop fixing gaps one at a time. It covers what other tools do,
 what our open gaps have in common, four foundations to build on, and the order to build them.
@@ -31,7 +37,7 @@ Sources are listed at the end.
 
 ## What our gaps have in common
 
-Two patterns show up when reading the [gaps list](shape-nodes-gaps.md) and the roadmap together.
+Two patterns show up when reading the [Geometry Nodes gaps list](https://github.com/quacktheplanet/CodeNodes/blob/main/docs/shape-nodes-gaps.md) and the roadmap together.
 
 **The kernel knows things and throws them away.** Bevels picked by name, UVs, per-part
 attributes, materials, the tidy step that needs to know parts, hand edits that should survive a
@@ -152,7 +158,7 @@ With the foundations in place this needs no special machinery:
 
 ## The experiment: a normal map from code
 
-To check foundation 3 before building on it, `examples/experiments/normal_map_from_code.py`
+To check foundation 3 before building on it, `experiments/normal_map_from_code.py`
 bakes a normal map directly from a shape's code and writes glTF files. It uses the kernel's own
 evaluator and nothing from Blender.
 
@@ -191,7 +197,8 @@ Geometry Nodes support follows each step where stock nodes allow.
 
 ## Open questions
 
-- **Licence.** CodeNodes is GPL-3.0, as Blender add-ons are. If the kernel is to be embedded in
+- **Licence.** This package is GPL-3.0-or-later, inherited from CodeNodes (Blender add-ons are
+  GPL). If the kernel is to be embedded in
   web apps and other tools, its licence decides who can use it. The kernel doesn't depend on
   Blender, so this is the owner's choice to make; it's worth deciding before publishing
   packages. (This isn't legal advice.)

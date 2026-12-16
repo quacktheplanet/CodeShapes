@@ -1,8 +1,7 @@
 """Maths into models: the expression evaluator, the geometry kernel, the language.
 
-    python tests/test_shapes.py          (no Blender needed)
+    python tests/test_kernel.py
 """
-import importlib.util
 import math
 import os
 import sys
@@ -10,10 +9,8 @@ import sys
 import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-pkg = importlib.util.module_from_spec(importlib.util.spec_from_loader("codenodes", loader=None, is_package=True))
-pkg.__path__ = [os.path.join(ROOT, "codenodes")]
-sys.modules["codenodes"] = pkg
-from codenodes.shapes import expr, language, solids  # noqa: E402
+sys.path.insert(0, ROOT)
+from codeshapes import expr, language, solids  # noqa: E402
 
 _checks = 0
 
