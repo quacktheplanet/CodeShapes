@@ -74,7 +74,8 @@ codeshapes check examples/pot.shape                # measure it and report probl
   Each `displace` still moves the mesh's vertices, so the outline is right, but its `refine`
   is left out. The map carries the detail the lighter mesh can't show. It is worked out from
   the shape's own maths: there is no high-poly mesh and no cage. `--refine K` keeps K levels
-  of the refine in the mesh, for a closer outline.
+  of the refine in the mesh, for a closer outline; `--tolerance 0.0005` picks the least refine
+  that holds the outline within that distance (here half a millimetre) and reports it.
 - **`--occlusion`** bakes an ambient occlusion map into the `.glb`: soft shading in corners,
   holes and where parts meet, so a model has depth before any lights are set up.
 - **`page`** writes one HTML file with the sliders, an editor for the source, and an OBJ
@@ -211,7 +212,8 @@ What it does not do yet:
   is left off, with a note naming the line.
 - **The live page shows plain colours only.** It doesn't draw looks that change from place to
   place, or roughness and metal; export a `.glb` to see those.
-- **Baking occlusion is slow**: about half a minute for a 256-texel map.
+- **Baking occlusion takes a while**: 9 to 15 seconds for a 256-texel map of the examples,
+  on a two-core machine.
 - **No animation.** A shape depends on its sliders, not on time.
 
 The [roadmap](docs/roadmap.md) has the full list and the plan.

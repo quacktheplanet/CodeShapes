@@ -134,6 +134,24 @@ def test_distance():
           "distance takes a part's name")
 
 
+def test_distance_tree():
+    # the search tree gives the same numbers as measuring every triangle
+    fine = solid(BALL.replace("surface ball", "surface ball around 64 along 32"))
+    tri = solids.triangles_of(fine)
+    rng = np.random.default_rng(7)
+    points = rng.uniform(-0.08, 0.08, (4000, 3))                  # inside, outside and on both sides of the skin
+    check(len(tri) > 3000 and np.array_equal(solids.distance_to(points, fine), solids._distance_to_few(points, tri)),
+          f"distance_to through the tree of boxes equals every-triangle measuring, bit for bit ({len(tri)} triangles, 4,000 points)")
+    low, high, left, right, first, count, order = solids.box_tree(tri.min(axis=1), tri.max(axis=1))
+    leaves = left < 0
+    check(sorted(order.tolist()) == list(range(len(tri))) and int(count[leaves].sum()) == len(tri) and int(count[leaves].max()) <= 8
+          and all(np.all(tri[order[first[k]:first[k] + count[k]]] >= low[k] - 1e-12) and np.all(tri[order[first[k]:first[k] + count[k]]] <= high[k] + 1e-12)
+                  for k in range(len(low))),
+          "box_tree: every triangle is in exactly one leaf of 8 or fewer, and every box holds its triangles")
+    centre = solids.distance_to(np.zeros((1, 3)), fine)[0]
+    check(abs(centre - 0.05) < 2e-4, "from the very centre of a ball, where every triangle is as near as any other: its radius")
+
+
 def test_signed_distance():
     # the box is 10 cm across, centred on the origin
     points = np.array([[0, 0, 0], [0, 0, 0.04], [0.04, 0, 0], [0.1, 0, 0], [0, 0, 0.15], [0.06, 0.06, 0.06],
