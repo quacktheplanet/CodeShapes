@@ -550,22 +550,9 @@ def _height(mesh, who, points):
     return total
 
 
-def bake_normal_map(mesh, size=1024, spread=4):
-    """A tangent-space normal map, (size, size, 3) uint8, of what a light mesh (built with
-    displace="map") is too coarse to show of its `displace` commands. The mesh's vertices are
-    already displaced, so the outline is right; the map makes up the difference between the
-    mesh's own shading and the surface the code means. It is drawn in the mesh's `atlas()`
-    layout, for the tangents `tangents()` gives, which is what `gltf_bytes` writes.
-    `spread` texels of each chart's edge colour are painted past the edge, so filtering
-    doesn't pull in the background."""
-    if mesh._parts is None or not any(p.detail for p in mesh._parts):
-        raise ExprError("nothing to bake: build the mesh with displace=\"map\" from a shape that has a `displace`")
-    size = int(size)
-    if not 16 <= size <= 8192:
-        raise ExprError("a normal map is between 16 and 8192 texels across")
-    points, uvs, tris, owner, info = mesh.atlas()
-    normals = smooth_normals(points, tris)
-    tangent = tangents(points, uvs, tris, normals)
+def _texels(uvs, tris, size):
+    """Which texels of a size x size picture each triangle covers: (rows, cols, triangle,
+    weights (n, 3, 1)), the weights being how much of each corner the texel's centre is."""
     rows, cols, which, weights = [], [], [], []
     px = np.stack([uvs[:, 0] * size, (1.0 - uvs[:, 1]) * size], axis=1)
     for k, t in enumerate(tris):
@@ -585,12 +572,121 @@ def bake_normal_map(mesh, size=1024, spread=4):
             rows.append(ys[inside]); cols.append(xs[inside])
             which.append(np.full(int(inside.sum()), k))
             weights.append(np.stack([w0[inside], w1[inside], w2[inside]], axis=1))
+    if not rows:
+        return np.zeros(0, int), np.zeros(0, int), np.zeros(0, int), np.zeros((0, 3, 1))
+    return np.concatenate(rows), np.concatenate(cols), np.concatenate(which), np.concatenate(weights)[:, :, None]
+
+
+def _spread(image, done, texels):
+    """Paint each chart's edge colour `texels` further out, so filtering doesn't pull in the
+    background."""
+    for _ in range(int(texels)):
+        grown, painted = image.copy(), done.copy()
+        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+            src = np.roll(done, (dy, dx), axis=(0, 1))
+            if dy == 1: src[0, :] = False
+            if dy == -1: src[-1, :] = False
+            if dx == 1: src[:, 0] = False
+            if dx == -1: src[:, -1] = False
+            take = src & ~painted
+            grown[take] = np.roll(image, (dy, dx), axis=(0, 1))[take]
+            painted |= take
+        image, done = grown, painted
+    return image
+
+
+def bake_occlusion(mesh, size=256, rays=32, reach=None, spread=4):
+    """An ambient occlusion map, (size, size, 3) uint8 grey, in the mesh's `atlas()` layout:
+    how open each point of the surface is to its surroundings, white for fully open. From each
+    texel, `rays` rays go out over the half of space the surface faces; the share that reach
+    `reach` metres (a fifth of the shape's size unless given) without meeting the shape is
+    the value. Corners, holes and the places where parts meet come out darker."""
+    size, rays = int(size), int(rays)
+    if not 16 <= size <= 4096 or not 4 <= rays <= 512:
+        raise ExprError("an occlusion map is 16 to 4096 texels across, from 4 to 512 rays a texel")
+    points, uvs, tris, _owner, _info = mesh.atlas()
+    extent = float(np.linalg.norm(np.ptp(points, axis=0))) or 1.0
+    reach = float(reach) if reach else 0.2 * extent
+    rows, cols, which, weights = _texels(uvs, tris, size)
+    image = np.full((size, size, 3), 255, np.uint8)
+    done = np.zeros((size, size), bool)
+    if not len(rows):
+        return image
+    corners = points[tris]
+    a, e1, e2 = corners[:, 0], corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
+    face = np.cross(e1, e2)
+    face /= np.maximum(np.linalg.norm(face, axis=1, keepdims=True), 1e-30)
+    origin = (corners[which] * weights).sum(axis=1) + face[which] * (1e-4 * extent)
+    n = (smooth_normals(points, tris)[which] * weights).sum(axis=1)
+    n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-30)
+    t = np.cross(n, np.where(np.abs(n[:, :1]) < 0.9, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]))
+    t /= np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-30)
+    b = np.cross(n, t)
+    # the same spread of directions for every texel (more of them near the normal, so each
+    # counts the same), turned by a different angle at each texel so no pattern shows
+    k = np.arange(rays) + 0.5
+    radius, angle = np.sqrt(k / rays), k * math.pi * (3.0 - math.sqrt(5.0))
+    turn = ((rows * 73856093) ^ (cols * 19349663)) % 1024 / 1024.0 * 2 * math.pi
+    ang = angle[None, :] + turn[:, None]
+    dx, dy, dz = radius * np.cos(ang), radius * np.sin(ang), np.sqrt(1.0 - radius ** 2)[None, :]
+    direction = dx[..., None] * t[:, None, :] + dy[..., None] * b[:, None, :] + dz[..., None] * n[:, None, :]
+    # only the triangles within reach of a texel can shade it: sort the texels into boxes
+    low = points.min(axis=0)
+    cell = reach / 3.0
+    box = np.floor((origin - low) / cell).astype(int)
+    tri_low, tri_high = corners.min(axis=1), corners.max(axis=1)
+    blocked = np.zeros((len(origin), rays), bool)
+    keys, inverse = np.unique(box, axis=0, return_inverse=True)
+    inverse = inverse.reshape(-1)
+    for key_index, key in enumerate(keys):
+        texels = np.nonzero(inverse == key_index)[0]
+        lo_box, hi_box = low + key * cell - reach, low + (key + 1) * cell + reach
+        near = np.nonzero(np.all(tri_high >= lo_box, axis=1) & np.all(tri_low <= hi_box, axis=1))[0]
+        if not len(near):
+            continue
+        A, E1, E2 = a[near].astype(np.float32), e1[near].astype(np.float32), e2[near].astype(np.float32)
+        step = max(1, int(2_000_000 // (rays * len(near))))
+        for start in range(0, len(texels), step):
+            pick = texels[start:start + step]
+            D = direction[pick].astype(np.float32)[:, :, None, :]            # (n, rays, 1, 3)
+            O = origin[pick].astype(np.float32)[:, None, None, :]
+            P = np.cross(D, E2[None, None])
+            det = (E1[None, None] * P).sum(axis=-1)
+            inv = 1.0 / np.where(np.abs(det) > 1e-12, det, 1.0)
+            T = O - A[None, None]
+            u = (T * P).sum(axis=-1) * inv
+            Q = np.cross(T, E1[None, None])
+            v = (D * Q).sum(axis=-1) * inv
+            far = (E2[None, None] * Q).sum(axis=-1) * inv
+            hit = (np.abs(det) > 1e-12) & (u >= 0) & (v >= 0) & (u + v <= 1) & (far > 0) & (far < reach)
+            blocked[pick] = hit.any(axis=-1)
+    open_share = 1.0 - blocked.mean(axis=1)
+    image[rows, cols] = np.clip(np.round(open_share * 255), 0, 255).astype(np.uint8)[:, None]
+    done[rows, cols] = True
+    return _spread(image, done, spread)
+
+
+def bake_normal_map(mesh, size=1024, spread=4):
+    """A tangent-space normal map, (size, size, 3) uint8, of what a light mesh (built with
+    displace="map") is too coarse to show of its `displace` commands. The mesh's vertices are
+    already displaced, so the outline is right; the map makes up the difference between the
+    mesh's own shading and the surface the code means. It is drawn in the mesh's `atlas()`
+    layout, for the tangents `tangents()` gives, which is what `gltf_bytes` writes.
+    `spread` texels of each chart's edge colour are painted past the edge, so filtering
+    doesn't pull in the background."""
+    if mesh._parts is None or not any(p.detail for p in mesh._parts):
+        raise ExprError("nothing to bake: build the mesh with displace=\"map\" from a shape that has a `displace`")
+    size = int(size)
+    if not 16 <= size <= 8192:
+        raise ExprError("a normal map is between 16 and 8192 texels across")
+    points, uvs, tris, owner, info = mesh.atlas()
+    normals = smooth_normals(points, tris)
+    tangent = tangents(points, uvs, tris, normals)
+    rows, cols, which, weights = _texels(uvs, tris, size)
     image = np.zeros((size, size, 3), np.uint8)
     image[:] = (128, 128, 255)
     done = np.zeros((size, size), bool)
-    if rows:
-        rows, cols, which = np.concatenate(rows), np.concatenate(cols), np.concatenate(which)
-        weights = np.concatenate(weights)[:, :, None]
+    if len(rows):
         unit = lambda v: v / np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-30)
         n = unit((normals[which] * weights).sum(axis=1))
         t = (tangent[which][:, :, :3] * weights).sum(axis=1)
@@ -620,19 +716,7 @@ def bake_normal_map(mesh, size=1024, spread=4):
         bent = unit(bent)
         image[rows, cols] = np.clip(np.round((bent * 0.5 + 0.5) * 255), 0, 255).astype(np.uint8)
         done[rows, cols] = True
-    for _ in range(int(spread)):                                        # grow each chart by a texel
-        grown, painted = image.copy(), done.copy()
-        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
-            src = np.roll(done, (dy, dx), axis=(0, 1))
-            if dy == 1: src[0, :] = False
-            if dy == -1: src[-1, :] = False
-            if dx == 1: src[:, 0] = False
-            if dx == -1: src[:, -1] = False
-            take = src & ~painted
-            grown[take] = np.roll(image, (dy, dx), axis=(0, 1))[take]
-            painted |= take
-        image, done = grown, painted
-    return image
+    return _spread(image, done, spread)
 
 
 def png_bytes(image):
@@ -649,17 +733,18 @@ def png_bytes(image):
 
 
 def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness=0.0, uv="atlas",
-               normal_map=None):
+               normal_map=None, occlusion_map=None):
     """Binary glTF 2.0 (.glb): one mesh, a primitive and a material per part, with positions,
     normals and UVs. Metres, Y up (glTF's convention; shapes are written Z up). `colors` is
     {part name: (r, g, b)}, linear 0-1; other parts get `color`. `uv` is "atlas" (one layout for
     the whole shape: nothing overlaps, everything at one scale; see `atlas`) or "surface" (each
     surface fills the 0 to 1 square, as the commands made them). `normal_map` is a picture from
-    `bake_normal_map`; it is stored in the file and used by every material."""
+    `bake_normal_map` and `occlusion_map` one from `bake_occlusion`; they are stored in the
+    file and used by every material."""
     if uv not in ("atlas", "surface"):
         raise ExprError(f"uv is 'atlas' or 'surface', not {uv!r}")
-    if normal_map is not None and uv != "atlas":
-        raise ExprError("a normal map is drawn in the atlas layout: leave uv as 'atlas'")
+    if (normal_map is not None or occlusion_map is not None) and uv != "atlas":
+        raise ExprError("baked maps are drawn in the atlas layout: leave uv as 'atlas'")
     points, uvs, tris, owner = mesh.atlas()[:4] if uv == "atlas" else mesh.textured()
     normals = smooth_normals(points, tris)
     tangent = tangents(points, uvs, tris, normals) if normal_map is not None else None
@@ -695,6 +780,8 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness
                                                    "roughnessFactor": float(roughness), "metallicFactor": float(metalness)}})
         if normal_map is not None:
             materials[-1]["normalTexture"] = {"index": 0}
+        if occlusion_map is not None:
+            materials[-1]["occlusionTexture"] = {"index": 0 if normal_map is None else 1}
         texcoord = uvs[source].copy()
         texcoord[:, 1] = 1.0 - texcoord[:, 1]                           # glTF's V runs down the image
         primitives.append({"attributes": {
@@ -711,15 +798,19 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness
                 "nodes": [{"mesh": 0, "name": "shape"}], "meshes": [{"name": "shape", "primitives": primitives}],
                 "materials": materials, "accessors": accessors, "bufferViews": views,
                 "buffers": [{"byteLength": offset}]}
-    if normal_map is not None:
-        picture = png_bytes(normal_map)
-        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(picture)})
-        chunks.append(picture + b"\0" * ((-len(picture)) % 4))
-        offset += len(chunks[-1])
-        document["buffers"][0]["byteLength"] = offset
-        document["images"] = [{"bufferView": len(views) - 1, "mimeType": "image/png", "name": "normal"}]
+    pictures = [(name, image) for name, image in (("normal", normal_map), ("occlusion", occlusion_map))
+                if image is not None]
+    if pictures:
+        document["images"], document["textures"] = [], []
         document["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}]
-        document["textures"] = [{"source": 0, "sampler": 0}]
+        for name, image in pictures:
+            picture = png_bytes(image)
+            views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(picture)})
+            chunks.append(picture + b"\0" * ((-len(picture)) % 4))
+            offset += len(chunks[-1])
+            document["images"].append({"bufferView": len(views) - 1, "mimeType": "image/png", "name": name})
+            document["textures"].append({"source": len(document["images"]) - 1, "sampler": 0})
+        document["buffers"][0]["byteLength"] = offset
     text = json.dumps(document, separators=(",", ":")).encode("utf-8")
     text += b" " * ((-len(text)) % 4)
     binary = b"".join(chunks)
@@ -727,7 +818,7 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=0.45, metalness
             + struct.pack("<I4s", len(text), b"JSON") + text + struct.pack("<I4s", len(binary), b"BIN\0") + binary)
 
 
-def write(mesh, path, scale=None, colors=None, uv="atlas", normal_map=None):
+def write(mesh, path, scale=None, colors=None, uv="atlas", normal_map=None, occlusion_map=None):
     """Write the mesh to `path`; the ending picks the format (.obj, .stl or .glb). `scale`
     multiplies every coordinate: 1 for OBJ and 1000 for STL unless given (glTF is always
     metres). `colors` is {part name: (r, g, b)} and `uv` is "atlas" or "surface", both for glTF.
@@ -747,6 +838,6 @@ def write(mesh, path, scale=None, colors=None, uv="atlas", normal_map=None):
         if scale not in (None, 1, 1.0):
             raise ExprError("glTF is always in metres: leave --scale out")
         with open(path, "wb") as fh:
-            fh.write(gltf_bytes(mesh, colors, uv=uv, normal_map=normal_map))
+            fh.write(gltf_bytes(mesh, colors, uv=uv, normal_map=normal_map, occlusion_map=occlusion_map))
         return "metres"
     raise ExprError(f"don't know how to write '{ending or path}': use .obj, .stl or .glb")

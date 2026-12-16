@@ -271,7 +271,65 @@ def test_bake():
               "the command line bakes into a .glb, and refuses for other formats")
 
 
+POST = """part floor
+  profile
+    move -0.1, -0.1
+    line 0.1, -0.1
+    line 0.1, 0.1
+    line -0.1, 0.1
+    close
+  extrude 0.01
+part post
+  profile
+    move -0.02, -0.02
+    line 0.02, -0.02
+    line 0.02, 0.02
+    line -0.02, 0.02
+    close
+  extrude 0.08
+  translate z 0.01
+"""
+
+
+def test_occlusion():
+    mesh = export.build(parse(POST))
+    size = 96
+    image = export.bake_occlusion(mesh, size, rays=24)
+    points, uvs, tris, owner, info = mesh.atlas()
+
+    def shade(x, y, z):
+        """The map's value at (x, y) on the level face at height z."""
+        for t in tris:
+            p = points[t]
+            if np.abs(p[:, 2] - z).max() > 1e-6:
+                continue
+            m = np.array([[p[0, 0] - p[2, 0], p[1, 0] - p[2, 0]], [p[0, 1] - p[2, 1], p[1, 1] - p[2, 1]]])
+            w0, w1 = np.linalg.solve(m, [x - p[2, 0], y - p[2, 1]])
+            w = np.array([w0, w1, 1 - w0 - w1])
+            if w.min() >= 0:
+                uv = w @ uvs[t]
+                return int(image[min(int((1 - uv[1]) * size), size - 1), min(int(uv[0] * size), size - 1), 0])
+        raise AssertionError("no such place")
+
+    top, far, near, under = shade(0.0, 0.0, 0.09), shade(0.085, 0.085, 0.01), shade(0.027, 0.0, 0.01), shade(0.0, 0.0, 0.01)
+    check(image.shape == (size, size, 3) and top >= 250 and far >= 235 and 60 < near < far - 40 and under < near - 40,
+          f"occlusion: the top of a post is fully open ({top}), the floor far from it nearly so ({far}), "
+          f"the floor at its foot is half shaded ({near}), and the floor under it is darker still ({under})")
+    doc, prims = load(export.gltf_bytes(mesh, occlusion_map=image))
+    check(doc["materials"][0]["occlusionTexture"] == {"index": 0} and [i["name"] for i in doc["images"]] == ["occlusion"]
+          and "normalTexture" not in doc["materials"][0],
+          "the .glb carries the occlusion map, and every material uses it")
+    with tempfile.TemporaryDirectory() as work:
+        src = os.path.join(work, "post.shape")
+        with open(src, "w", encoding="utf-8") as fh:
+            fh.write(POST)
+        check(cli(["build", src, "-o", os.path.join(work, "post.glb"), "--occlusion", "32"]) == 0
+              and cli(["build", src, "-o", os.path.join(work, "post.stl"), "--occlusion"]) == 1,
+              "the command line bakes occlusion into a .glb, and refuses for other formats")
+
+
 def main():
+    test_occlusion()
     test_bake()
     test_uvs_through_booleans()
     test_seams()
