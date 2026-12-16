@@ -109,6 +109,17 @@ The ten models above are in [`examples/`](examples/). Each is 15 to 35 lines.
 
 `python tools/build_playground.py` puts all ten on one page.
 
+Edges can be rounded or cut afterwards with `bevel`, picked by direction, by part, or by where
+one part cut another:
+
+```
+finish
+  bevel vertical 0.002 segments 3     # round the upright edges
+  bevel cut 0.0005 segments 1         # a small chamfer on the rims the holes left
+```
+
+![Five bevelled models: an L-shaped block, the flanged fitting, the housing, the gear and the stone's plinth](docs/images/bevels.jpg)
+
 ## Export for games and the web
 
 A `.glb` file from Code Shapes is ready to texture. Nobody has to unwrap it.
@@ -183,8 +194,10 @@ tests, but few people have used it yet, so expect rough edges.
 
 What it does not do yet:
 
-- **`bevel` lines are not built** by this package or the live page. Use `round` and `chamfer`
-  in profiles instead; those are built everywhere.
+- **Bevels are new and partial.** `bevel` is built when you export, picked by `sharp`,
+  `vertical`, `horizontal`, `top`, `bottom`, `convex`, `concave`, `cut`, `join` or a part's
+  name. Picking by `cap` or by an `as` name isn't built yet, and the live page still leaves
+  bevels off. `round` and `chamfer` in profiles are built everywhere.
 - **No colour or roughness maps.** Normal and occlusion maps can be baked, but parts get one
   plain colour each.
 - **Baking occlusion is slow**: about half a minute for a 256-texel map.

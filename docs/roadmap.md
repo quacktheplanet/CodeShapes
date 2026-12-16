@@ -47,10 +47,10 @@ These are the steps proposed in [design.md](design.md), in order.
 
 ### Bevels
 
-- **`bevel` is not built by this package yet.** The language has it and the Blender host builds
-  it, but the Python package and the live page skip `bevel` lines and say so. `round` and
-  `chamfer` in profiles are built everywhere. A kernel bevel needs step 1 above (to pick edges
-  by name) and a bevel that both builds can reproduce exactly.
+- **Bevels are partial.** The Python package builds `bevel` on export, picking edges by angle,
+  direction, part, `cut` and `join`. Still to do: picking by `cap` and by `as` names (they need
+  step 1 above); the browser build, so the live page shows bevels; a rounded patch where three
+  bevelled edges meet; and one UV chart per bevelled run instead of one per edge.
 
 ### Cloth and growth
 
