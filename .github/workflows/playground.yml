@@ -1,0 +1,56 @@
+# Builds the playground (every example on one live page) and publishes it with GitHub Pages.
+# Pages has to be turned on once, by hand: Settings > Pages > Source: "GitHub Actions".
+# Until then this workflow still builds the page, to check that it builds, and skips publishing.
+name: playground
+on:
+  push:
+    branches: [main]
+    paths:
+      - "codeshapes/**"
+      - "examples/**"
+      - "tools/build_playground.py"
+      - ".github/workflows/playground.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      pages: ${{ steps.pages.outputs.on }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - run: python tools/build_playground.py site/index.html
+      - id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh api "repos/${{ github.repository }}/pages" > /dev/null 2>&1; then
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "on=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::The playground built, but GitHub Pages is off, so it was not published. Turn it on in Settings > Pages > Source: GitHub Actions, then run this workflow again."
+          fi
+      - if: steps.pages.outputs.on == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+  publish:
+    needs: build
+    if: needs.build.outputs.pages == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

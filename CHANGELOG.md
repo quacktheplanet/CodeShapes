@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- A workflow builds the playground (every example on one live page) whenever the package or
+  the examples change, and publishes it with GitHub Pages once Pages is turned on for the
+  repository (Settings, Pages, Source: GitHub Actions). Until then it builds the page and says
+  that publishing was skipped.
+- `tools/build_playground.py` titles the page "Code Shapes playground" and creates the folder
+  it writes to.
+
 ## 0.10.0 (December 2026)
 
 Faster lookups, with the same results to the last digit, and one new option.
