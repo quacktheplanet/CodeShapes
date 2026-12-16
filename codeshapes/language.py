@@ -985,7 +985,8 @@ DISTANCE_CALL = re.compile(r"\b(signed_distance|distance)\s*\(\s*([A-Za-z_]\w*)\
 def displace_maths(text, others, line_no):
     """`distance(handle)` and `signed_distance(handle)` in displace maths -> a name for the
     per-vertex values, and what they need: [(kind, part name), ...] with kind "distance" or
-    "signed_distance". Only parts written above this one can be measured."""
+    "signed_distance". Only parts written above this one can be measured. `others` only has
+    to know the names (a host that builds parts its own way passes its own mapping)."""
     needed = []
 
     def swap(match):
@@ -993,9 +994,6 @@ def displace_maths(text, others, line_no):
         if name not in others:
             _fail(line_no, f"{kind}({name}): there is no part called '{name}' above this one "
                            "(a part can measure the distance to parts written before it)")
-        if kind == "signed_distance" and not solids.is_closed(others[name]):
-            _fail(line_no, f"signed_distance({name}): '{name}' is open, so it has no inside; "
-                           f"use distance({name})")
         if (kind, name) not in needed:
             needed.append((kind, name))
         return f"_{kind}_{name}"
@@ -1016,6 +1014,10 @@ def _displace(solid, positional, named, scope, others, line_no):
         _fail(line_no, "displace needs an amount, as maths of x, y and z: "
                        "`displace 0.002 * noise(x * 40, y * 40, z * 40)`")
     text, needed = displace_maths(", ".join(positional), others, line_no)
+    for kind, name in needed:
+        if kind == "signed_distance" and not solids.is_closed(others[name]):
+            _fail(line_no, f"signed_distance({name}): '{name}' is open, so it has no inside; "
+                           f"use distance({name})")
     if "refine" in named:
         solid = solids.subdivide(solid, integer(named["refine"], scope, "refine", 0, 6))
     v = np.asarray(solid.verts, np.float64)
