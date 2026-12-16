@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0 (December 2026)
+
+- **Normal maps baked from the code.** `codeshapes build stone.shape -o stone.glb --bake 2048`
+  leaves every `displace` out of the mesh and draws it into a tangent-space normal map stored in
+  the `.glb`. For each texel the baker finds its point on the surface and measures how the
+  displacement changes there, straight from the shape's maths: no high-poly mesh, no rays, no
+  cage. It works on any shape, through booleans, in the shape's own UV layout.
+- In Python: `export.build(shape, displace="map")`, `export.bake_normal_map(mesh, size)`,
+  `export.gltf_bytes(mesh, normal_map=image)`. `Shape.build_parts(displace="map")` notes the
+  held-back displacements on each `Part.detail`.
+- glTF files with a normal map carry tangents (`export.tangents`).
+
 ## 0.3.0 (December 2026)
 
 - **One UV layout for the whole shape.** `Mesh.atlas()` scales every surface to its real

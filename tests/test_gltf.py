@@ -185,7 +185,75 @@ def test_atlas():
     check(len(prims) == 2, "the per-surface UVs can still be asked for")
 
 
+PLATE = """param depth 0.002 0 0.01
+part plate
+  profile
+    move 0, 0
+    line 0.2, 0
+    line 0.2, 0.1
+    line 0, 0.1
+    close
+  extrude 0.01
+  displace depth * sin(x * 60) refine 4
+"""
+
+
+def test_bake():
+    shape = parse(PLATE)
+    full, low = export.build(shape), export.build(shape, displace="map")
+    check(len(low.polys) == 6 and len(full.polys) > 1000 and low.verts[:, 2].max() < 0.0101 < full.verts[:, 2].max(),
+          "displace=\"map\" leaves the displacement and its refine out of the geometry: a plain box")
+    size = 512
+    image = export.bake_normal_map(low, size)
+    points, uvs, tris, owner, info = low.atlas()
+    normals = export.smooth_normals(points, tris)
+    frame = export.tangents(points, uvs, tris, normals)
+    check(image.shape == (size, size, 3) and float(np.abs(np.linalg.norm(frame[..., :3], axis=-1) - 1).max()) < 1e-9
+          and float(np.abs((frame[..., :3] * normals).sum(axis=-1)).max()) < 1e-9 and set(np.unique(frame[..., 3])) <= {-1.0, 1.0},
+          "tangents are unit length, at right angles to the normals, with a handedness of +1 or -1")
+    rng = np.random.default_rng(3)
+    worst, count = 0.0, 0
+    for k, t in enumerate(tris):
+        n = normals[k, 0]
+        if n[2] < 0.99:                                   # the top face only: its normal is known exactly
+            continue
+        for w in rng.dirichlet((1, 1, 1), 60):
+            if w.min() < 0.08:
+                continue                                  # stay clear of the chart's edge
+            p, uv = w @ points[t], w @ uvs[t]
+            texel = image[min(int((1 - uv[1]) * size), size - 1), min(int(uv[0] * size), size - 1)] / 255.0 * 2 - 1
+            tangent = frame[k, 0, :3]
+            across = np.cross(n, tangent) * frame[k, 0, 3]
+            got = texel[0] * tangent + texel[1] * across + texel[2] * n
+            want = np.array([-0.002 * 60 * np.cos(p[0] * 60), 0.0, 1.0])
+            worst = max(worst, float(np.linalg.norm(got / np.linalg.norm(got) - want / np.linalg.norm(want))))
+            count += 1
+    check(count > 50 and worst < 0.03,
+          f"the baked normals are the displaced surface's own, worked out by hand at {count} places (worst {worst:.4f})")
+    flat = export.bake_normal_map(export.build(shape, {"depth": 0}, displace="map"), 64)
+    check(bool((flat == (128, 128, 255)).all()), "no displacement bakes to a flat map")
+    doc, prims = load(export.gltf_bytes(low, normal_map=image))
+    picture = doc["bufferViews"][doc["images"][0]["bufferView"]]
+    check(all("TANGENT" in p["attributes"] for p in doc["meshes"][0]["primitives"]) and doc["materials"][0]["normalTexture"] == {"index": 0}
+          and doc["images"][0]["mimeType"] == "image/png" and picture["byteLength"] > 1000,
+          "the .glb carries the map, tangents, and a material that uses them")
+    try:
+        export.bake_normal_map(export.build(shape), 64)
+        check(False, "baking a mesh with nothing held back is refused")
+    except export.ExprError as exc:
+        check("nothing to bake" in str(exc), "baking a mesh with nothing held back is refused, and says how")
+    with tempfile.TemporaryDirectory() as work:
+        src = os.path.join(work, "plate.shape")
+        with open(src, "w", encoding="utf-8") as fh:
+            fh.write(PLATE)
+        out = os.path.join(work, "plate.glb")
+        check(cli(["build", src, "-o", out, "--bake", "256"]) == 0 and os.path.getsize(out) > 2000
+              and cli(["build", src, "-o", os.path.join(work, "plate.obj"), "--bake"]) == 1,
+              "the command line bakes into a .glb, and refuses for other formats")
+
+
 def main():
+    test_bake()
     test_uvs_through_booleans()
     test_seams()
     test_atlas()

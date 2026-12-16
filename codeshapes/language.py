@@ -270,10 +270,13 @@ class Part:
     `bevels` is every bevel the part asks for, in order; `bevel` is the first (or None),
     as it was when a part could only have one."""
 
-    __slots__ = ("name", "mode", "solid", "bevels")
+    __slots__ = ("name", "mode", "solid", "bevels", "detail")
 
-    def __init__(self, name, mode, solid, bevel=None):
+    def __init__(self, name, mode, solid, bevel=None, detail=None):
         self.name, self.mode, self.solid = name, mode, solid
+        # displacements left out of the geometry, to be drawn into a map instead:
+        # [(maths of x, y, z; the parts its distance() calls measure; the values in scope)]
+        self.detail = list(detail or [])
         self.bevels = list(bevel) if isinstance(bevel, (list, tuple)) else ([bevel] if bevel else [])
 
     @property
@@ -394,12 +397,21 @@ class Shape:
         self._cache = (res.plan, tolerance, parts, label, res.chosen, res.notes)
         return self._cache
 
-    def build_parts(self, overrides=None):
+    def build_parts(self, overrides=None, displace="geometry"):
         """Every part as a Part. Booleans and bevels are described, not applied:
-        `export.build` (or `csg.combine`) applies the booleans."""
+        `export.build` (or `csg.combine`) applies the booleans.
+
+        displace="map" leaves every `displace` out of the geometry and notes it on the part
+        (`Part.detail`) instead, so it can be baked into a normal map: the same shape, far
+        fewer faces. Its `refine` is skipped too, since there is nothing to move."""
+        if displace not in ("geometry", "map"):
+            raise ShapeError(f"displace is 'geometry' or 'map', not {displace!r}")
         plan, tolerance, at_defaults, label, chosen, notes = self._resolution()
         self.info = {"detail": label, "tolerance": tolerance, "chosen": chosen, "notes": notes}
         defaults = {name: default for name, default, _lo, _hi in self.params}
+        if displace == "map":
+            res = _Resolution("use", tolerance, plan) if tolerance is not None else None
+            return _build_all(self.parts, self.values(overrides), res, hold=True)
         if not overrides or all(abs(float(overrides.get(k, v)) - v) < 1e-15 for k, v in defaults.items()):
             return [Part(p.name, p.mode, p.solid.copy(), list(p.bevels)) for p in at_defaults]
         scope = self.values(overrides)
@@ -937,11 +949,13 @@ def _curved(ops):
                for w, r, _l in ops)
 
 
-def _build_all(parts, scope, res):
-    """Every part in order; a part's maths can measure the distance to one built before it."""
+def _build_all(parts, scope, res, hold=False):
+    """Every part in order; a part's maths can measure the distance to one built before it.
+    With `hold`, displacements are noted on each part instead of applied."""
     built, others = [], {}
     for n, m, ops in parts:
-        part = Part(n, m, *_build_part(n, m, ops, scope, res, others))
+        held = [] if hold else None
+        part = Part(n, m, *_build_part(n, m, ops, scope, res, others, held), detail=held)
         built.append(part)
         others[n] = part.solid
     return built
@@ -1016,7 +1030,7 @@ def _drape(solid, named, scope, others, line_no):
     return solids.drape(solid, target, rounds, gap, floor)
 
 
-def _build_part(name, mode, ops, scope, res=None, others=None):
+def _build_part(name, mode, ops, scope, res=None, others=None, held=None):
     others = {} if others is None else others
     profiles = []
     path = None
@@ -1171,7 +1185,13 @@ def _build_part(name, mode, ops, scope, res=None, others=None):
             elif word == "displace":
                 if solid is None:
                     _fail(line_no, "displace needs something to move: put it after revolve, extrude, surface…")
-                solid = _displace(solid, positional, named, scope, others, line_no)
+                if held is None:
+                    solid = _displace(solid, positional, named, scope, others, line_no)
+                else:
+                    if not positional:
+                        _fail(line_no, "displace needs an amount, as maths of x, y and z")
+                    text, needed = displace_maths(", ".join(positional), others, line_no)
+                    held.append((text, list(needed), dict(scope)))
             elif word == "relax":
                 if solid is None:
                     _fail(line_no, "relax needs something to even out: put it after revolve, extrude, surface…")
