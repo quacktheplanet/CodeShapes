@@ -11,7 +11,7 @@ sys.path.insert(0, ROOT)
 from codeshapes import page  # noqa: E402
 from codeshapes.__main__ import read  # noqa: E402
 
-ORDER = ("knob", "pot", "column", "stone", "cloth", "gear", "vase", "fitting", "housing", "pebble")
+ORDER = ("knob", "pot", "glazed", "column", "stone", "cloth", "gear", "vase", "fitting", "housing", "pebble")
 COLORS = {"knob": [0.09, 0.1, 0.11], "dish": [0.55, 0.52, 0.47]}
 
 models = [read(os.path.join(ROOT, "examples", name + ".shape")) for name in ORDER]
