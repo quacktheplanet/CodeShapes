@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.10.0 (December 2026)
+
+Faster lookups, with the same results to the last digit, and one new option.
+
+- **`distance()` uses a search tree.** The triangles are kept in a tree of boxes; a point only
+  measures against the few near it. 10,000 points against 7,568 triangles: 2.1 s before, 0.26 s
+  now. In the browser build, 12,642 points against 9,216 triangles: 6.4 s before, 0.3 s now.
+  Parts with 32 triangles or fewer are still measured directly, which is quicker for them.
+- **Occlusion baking uses the same tree for its rays.** A 256-texel map of the stone
+  (7,252 triangles): 78 s before, 13 s now. Fitting: 32 s to 8 s. Knob: 14 s to 5 s. The maps
+  are identical texel for texel.
+- **`codeshapes build --bake --tolerance 0.0005`** chooses how much of each `refine` the light
+  mesh keeps: the least that holds its outline within that distance of the full mesh. It
+  prints what it kept and how close the outline is. In Python: `export.build(shape,
+  displace="map", tolerance=0.0005)`, then `mesh.kept_refine` and `mesh.off_by`;
+  `export.off_by(full, light)` measures any two meshes.
+- New in `solids`: `box_tree`, `distance_to_triangles`.
+
+Timings are from a two-core machine with no GPU.
+
 ## 0.9.0 (December 2026)
 
 Three additions to the language, each built the same way by the package and the browser build.

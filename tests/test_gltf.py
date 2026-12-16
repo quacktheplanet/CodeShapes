@@ -13,7 +13,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from codeshapes import csg, export, parse  # noqa: E402
+from codeshapes import csg, export, parse, solids  # noqa: E402
 from codeshapes.__main__ import main as cli  # noqa: E402
 
 _checks = 0
@@ -220,6 +220,21 @@ def test_bake():
     kept = shape.build_parts(displace="map", refine=2)[0]
     check(len(kept.solid.polygons()) == 6 * 16 and len(kept.base.verts) == len(kept.solid.verts),
           "refine=2 keeps two levels of the refine in the mesh")
+    # a tolerance chooses the refine: the ripple is 2 mm deep, so a flat plate is about 2 mm off
+    flat = export.build(shape, displace="map", tolerance=0.01)
+    check(flat.kept_refine == 0 and len(flat.polys) == 6 and 0.002 <= flat.off_by <= 0.0026,
+          f"tolerance 1 cm: no refine is needed; the six-face plate is {flat.off_by * 1000:.2f} mm off, which is the ripple")
+    closer = [export.build(shape, displace="map", tolerance=t) for t in (0.002, 0.001, 0.0005)]
+    check([m.kept_refine for m in closer] == [2, 3, 4] and all(m.off_by <= t for m, t in zip(closer, (0.002, 0.001, 0.0005))),
+          "tighter tolerances keep more: 2 mm keeps 2 levels, 1 mm keeps 3, half a millimetre keeps all 4, "
+          "and each mesh is within what was asked (" + ", ".join(f"{m.off_by * 1000:.2f} mm" for m in closer) + ")")
+    check(abs(export.off_by(full, low) - flat.off_by) < 1e-12 and export.off_by(full, full) < 1e-12,
+          "off_by(): the farthest any vertex of the full mesh is from the light one's surface; nothing against itself")
+    try:
+        export.build(shape, displace="map", tolerance=0)
+        check(False, "a tolerance of zero is refused")
+    except Exception as exc:
+        check("above zero" in str(exc), "a tolerance of zero is refused, in words")
     moved = parse(PLATE + "  translate z 0.1\n").build_parts(displace="map")[0]
     check(not moved.detail and moved.base is None and len(moved.solid.polygons()) > 1000,
           "a part that is moved after its displace can't be followed, so it is built in full")
@@ -270,6 +285,45 @@ def test_bake():
         check(cli(["build", src, "-o", out, "--bake", "256"]) == 0 and os.path.getsize(out) > 2000
               and cli(["build", src, "-o", os.path.join(work, "plate.obj"), "--bake"]) == 1,
               "the command line bakes into a .glb, and refuses for other formats")
+        import contextlib
+        import io
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            ok = cli(["build", src, "-o", out, "--bake", "256", "--tolerance", "0.001"])
+        check(ok == 0 and "keeping 3 levels of refine (asked for 1 mm)" in said.getvalue() and "within 0.767 mm" in said.getvalue(),
+              "--tolerance 0.001 keeps three levels and says how close the outline is")
+        check(cli(["build", src, "-o", out, "--bake", "256", "--tolerance", "0.001", "--refine", "2"]) == 1,
+              "--tolerance and --refine together are refused")
+
+
+def test_rays():
+    # rays through the tree of boxes against rays tested on every triangle
+    shape = parse("def ball(u, v) = (0.05 * sin(v * pi) * cos(u * tau), 0.05 * sin(v * pi) * sin(u * tau), -0.05 * cos(v * pi))\n"
+                  "part ball\n  surface ball around 48 along 24\n")
+    mesh = export.build(shape)
+    corners = mesh.verts[mesh.triangles()]
+    a, e1, e2 = corners[:, 0], corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]
+    rng = np.random.default_rng(11)
+    origin = rng.uniform(-0.09, 0.09, (3000, 3))
+    direction = rng.normal(size=(3000, 3))
+    direction /= np.linalg.norm(direction, axis=1, keepdims=True)
+    direction[:50] = [0.0, 0.0, 1.0]                                  # some straight along an axis
+    reach = 0.06
+    tree = solids.box_tree(corners.min(axis=1), corners.max(axis=1))
+    got = export._any_hit(origin, direction, reach, a, e1, e2, tree)
+    O, D = origin.astype(np.float32)[:, None, :], direction.astype(np.float32)[:, None, :]
+    A, E1, E2 = a.astype(np.float32)[None], e1.astype(np.float32)[None], e2.astype(np.float32)[None]
+    P = np.cross(D, E2)
+    det = (E1 * P).sum(axis=-1)
+    inv = 1.0 / np.where(np.abs(det) > 1e-12, det, 1.0)
+    T = O - A
+    u = (T * P).sum(axis=-1) * inv
+    Q = np.cross(T, E1)
+    v = (D * Q).sum(axis=-1) * inv
+    far = (E2 * Q).sum(axis=-1) * inv
+    want = ((np.abs(det) > 1e-12) & (u >= 0) & (v >= 0) & (u + v <= 1) & (far > 0) & (far < np.float32(reach))).any(axis=1)
+    check(np.array_equal(got, want) and 300 < int(want.sum()) < 2700,
+          f"3,000 rays against a ball: the tree of boxes finds the same {int(want.sum())} blocked rays as testing every triangle")
 
 
 POST = """part floor
@@ -410,6 +464,7 @@ def test_looks():
 def main():
     test_looks()
     test_occlusion()
+    test_rays()
     test_bake()
     test_uvs_through_booleans()
     test_seams()

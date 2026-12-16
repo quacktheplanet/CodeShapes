@@ -35,8 +35,8 @@ These are the steps proposed in [design.md](design.md), in order.
 3. **Baking from code.** *Started:* `codeshapes build --bake` makes a light mesh and a normal
    map from the shape's own maths, with no high-poly mesh and no cage, for any shape, booleans
    included. The mesh keeps each `displace` on its vertices, so the outline is right, and the
-   map carries the rest. Ambient occlusion can be baked too. *Still to do:* height maps; a faster occlusion bake; choosing the mesh's detail
-   from a tolerance instead of a `--refine` number; rounds and bevels as map detail; parts
+   map carries the rest. Ambient occlusion can be baked too, and `--tolerance` chooses how much
+   of each `refine` the mesh keeps. *Still to do:* height maps; rounds and bevels as map detail; parts
    that are moved or copied after their displace (they are built in full today).
 4. **Materials as code.** *Done in Python:* `color`, `roughness` and `metal` as maths of
    position, exported as glTF materials and painted into textures where they vary. *Still to
@@ -97,9 +97,9 @@ These are the steps proposed in [design.md](design.md), in order.
 - **`detail` follows the finished size.** The tolerance is measured on the parts after
   `displace` and `drape` (not `relax`), so a finishing step that changes the size also
   changes the counts upstream.
-- **Distance and drape are slow on big meshes.** They check every triangle with a simple
-  prune, which is fine to roughly 10,000 vertices against 5,000 triangles (0.1 to 0.3 s). A
-  proper search tree would make both scale.
+- **Drape and `signed_distance` check every triangle.** `distance` uses a search tree; the
+  cloth's ray-down lookup and the inside test still go through every triangle with a simple
+  prune, which is fine to roughly 200,000 points against 1,000 triangles (under a second).
 
 ### Packaging
 
