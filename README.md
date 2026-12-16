@@ -50,13 +50,13 @@ Every number can be maths, so `rim * 0.7` follows the slider.
 
 ## Try it
 
-Code Shapes needs Python 3.10 or newer. It isn't on PyPI yet, so install it from a copy of this
-repository:
+Code Shapes needs Python 3.10 or newer. It isn't on PyPI yet, so install it from GitHub, and
+get the examples by cloning the repository:
 
 ```
+pip install git+https://github.com/quacktheplanet/CodeShapes
 git clone https://github.com/quacktheplanet/CodeShapes
 cd CodeShapes
-pip install .
 ```
 
 Then, from that folder:
@@ -107,6 +107,28 @@ The ten models above are in [`examples/`](examples/). Each is 15 to 35 lines.
 
 `python tools/build_playground.py` puts all ten on one page.
 
+## Export for games and the web
+
+A `.glb` file from Code Shapes is ready to texture. Nobody has to unwrap it.
+
+![Five example models with a checker texture: the squares are the same size on every surface](docs/images/uv-checker.jpg)
+
+**UVs come from the code.** A shape's surfaces are the ones its commands made: a revolve's wall,
+a cap, an extrude's sides. Each is laid out at its real proportions, all at one scale, and they
+are packed into the UV square without overlapping. Cuts keep their UVs.
+
+![The UV layouts of four examples, coloured by part](docs/images/uv-layouts.png)
+
+**Normal maps come from the code too.** With `--bake`, surface detail written as `displace`
+goes into a normal map instead of into millions of triangles. There is no high-poly model to
+make and no cage to set up: the map is worked out from the same maths that would have moved
+the vertices.
+
+![A stone four ways: a light mesh, the light mesh with its baked map, a slightly denser mesh with its map, and the full geometry](docs/images/baked-normal-map.jpg)
+
+*From left: the light mesh alone (1,860 triangles); with its baked normal map; with one level
+of refinement kept (7,580 triangles); the full geometry (121,100 triangles).*
+
 ## Use it from Python
 
 ```python
@@ -119,6 +141,11 @@ mesh = export.build(shape, {"height": 0.12})    # slider values by name
 mesh.verts, mesh.polys, mesh.part_of_poly       # numpy points, faces, which part made each face
 export.write(mesh, "pot.stl")
 export.write(mesh, "pot.glb", colors={"pot": (0.8, 0.35, 0.2)})   # a colour per part
+
+stone = parse(open("examples/stone.shape").read())   # a shape that uses `displace`
+light = export.build(stone, displace="map")           # a lighter mesh...
+image = export.bake_normal_map(light, 2048)           # ...and a normal map for it
+export.write(light, "stone.glb", normal_map=image)
 
 page.shape_page("pot.html", source, title="Plant pot")
 ```
