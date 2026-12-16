@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.0 (December 2026)
+
+- **Bevels are built by the package.** `bevel` on a part and under `finish` is applied when a
+  shape is exported (`export.build`, `csg.combine(parts, finish)`, `codeshapes build`). Edges are
+  picked by `sharp`, `vertical`, `horizontal`, `top`, `bottom`, `convex`, `concave`, `cut`,
+  `join` or a part's name, with `width`, `segments` and `angle` as written. Picking by `cap` or
+  an `as` name raises an error naming the line.
+- How: along each picked edge a bar is built whose cross-section is the corner to remove (the
+  edge, a point `width` along each face, and an arc between them). Outside corners have their
+  bars subtracted, inside corners have theirs added, and bars meet at mitres round gentle bends.
+- The live page still leaves bevels off.
+
 ## 0.5.0 (December 2026)
 
 - **The licence is now MIT.** Earlier versions were GPL-3.0-or-later.

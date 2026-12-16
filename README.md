@@ -183,8 +183,10 @@ tests, but few people have used it yet, so expect rough edges.
 
 What it does not do yet:
 
-- **`bevel` lines are not built** by this package or the live page. Use `round` and `chamfer`
-  in profiles instead; those are built everywhere.
+- **Bevels are new and partial.** `bevel` is built when you export, picked by `sharp`,
+  `vertical`, `horizontal`, `top`, `bottom`, `convex`, `concave`, `cut`, `join` or a part's
+  name. Picking by `cap` or by an `as` name isn't built yet, and the live page still leaves
+  bevels off. `round` and `chamfer` in profiles are built everywhere.
 - **No colour or roughness maps.** Normal and occlusion maps can be baked, but parts get one
   plain colour each.
 - **Baking occlusion is slow**: about half a minute for a 256-texel map.
