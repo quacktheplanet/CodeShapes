@@ -175,6 +175,16 @@ def test_atlas():
         info = export.build(parse(read(name))).atlas()[4]
         check(info["stretch"] <= most, f"{name}: flat and straight-walled surfaces keep their real proportions "
                                        f"({info['stretch'] * 100:.2f}% stretch)")
+    for name in ("vase", "stone", "cloth"):
+        info = export.build(parse(read(name))).atlas()[4]
+        check(info["stretch"] <= 0.05, f"{name}: round surfaces are laid out in strips, or cut by the way they face, "
+                                       f"until they lie nearly flat ({info['stretch'] * 100:.1f}% stretch, {info['charts']} charts)")
+    ball = export.build(parse("part ball\n  profile\n    move 0, -0.05\n"
+                              "    curve x = 0.05 * sin(t * pi)  y = -0.05 * cos(t * pi)\n  revolve\n"))
+    points, uvs, tris, _owner, info = ball.atlas()
+    twice, _covered = overlap(uvs, tris)
+    check(info["stretch"] <= 0.05 and info["charts"] > 1 and twice == 0,
+          f"a ball is cut into gores, like a printed globe ({info['charts']} charts, {info['stretch'] * 100:.1f}% stretch)")
     gear = export.build(parse(read("gear")))
     points, uvs, tris, _owner, info = gear.atlas()
     a, b = tris[:, [0, 1, 2]].reshape(-1), tris[:, [1, 2, 0]].reshape(-1)

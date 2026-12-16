@@ -217,6 +217,207 @@ def _true_scale(points, uvs, tris):
     return math.sqrt(float(fit[0])), math.sqrt(float(fit[1]))
 
 
+def _edge_error(points, flat, tris):
+    """(sum of squared differences between drawn and real edge lengths, sum of squared real
+    lengths): their ratio's square root is the stretch."""
+    a, b = tris[:, [0, 1, 2]].reshape(-1), tris[:, [1, 2, 0]].reshape(-1)
+    real = np.linalg.norm(points[b] - points[a], axis=1)
+    drawn = np.linalg.norm(flat[b] - flat[a], axis=1)
+    return float(((drawn - real) ** 2).sum()), float((real ** 2).sum())
+
+
+def _eased(points, uvs, tris, along, gores, bins=24):
+    """A round surface laid out the way a globe's skin is printed. Its UVs run around it one
+    way and along it the other (`along` says which), and how wide it is changes as you go
+    along: a ball is widest at its middle, a vase at its belly. So each row is drawn at its
+    real width, at its real distance along, and the surface is cut into `gores` strips that
+    each stay close to their own middle line. Returns [(triangle rows, vertices, their
+    triangles, flat UVs)], or None if the surface isn't laid out that way."""
+    al, ar = uvs[:, along], uvs[:, 1 - along]
+    a, b = tris[:, [0, 1, 2]].reshape(-1), tris[:, [1, 2, 0]].reshape(-1)
+    d_al, d_ar = np.abs(al[b] - al[a]), np.abs(ar[b] - ar[a])
+    real = np.linalg.norm(points[b] - points[a], axis=1)
+    lo, hi = float(al.min()), float(al.max())
+    if hi - lo < 1e-9 or float(np.ptp(ar)) < 1e-9:
+        return None
+    middle = (al[a] + al[b]) / 2
+    slot = np.minimum(((middle - lo) / (hi - lo) * bins).astype(int), bins - 1)
+    centres = lo + (np.arange(bins) + 0.5) * (hi - lo) / bins
+
+    def per_slot(pick, ratio):
+        got = np.full(bins, np.nan)
+        for k in range(bins):
+            mine = pick & (slot == k)
+            if mine.any():
+                got[k] = np.median(ratio[mine])
+        known = np.isfinite(got)
+        return np.interp(centres, centres[known], got[known]) if known.sum() >= 2 else None
+
+    around = (d_ar > 3 * d_al) & (d_ar > 1e-12)
+    across = (d_al > 3 * d_ar) & (d_al > 1e-12)
+    width = per_slot(around, real / np.where(around, d_ar, 1.0))       # metres per unit around, by row
+    pace = per_slot(across, real / np.where(across, d_al, 1.0))        # metres per unit along, by row
+    if width is None or pace is None:
+        return None
+    edges = lo + np.arange(bins + 1) * (hi - lo) / bins
+    gone = np.concatenate([[0.0], np.cumsum(pace * (hi - lo) / bins)])
+    y = np.interp(al, edges, gone)
+    w = np.interp(al, centres, width)
+    start, span = float(ar.min()), float(np.ptp(ar))
+    where = ar[tris].mean(axis=1)
+    which = np.minimum(((where - start) / span * gores).astype(int), gores - 1)
+    out = []
+    for g in range(gores):
+        rows = np.nonzero(which == g)[0]
+        if not len(rows):
+            continue
+        verts, local = np.unique(tris[rows], return_inverse=True)
+        centre = start + (g + 0.5) * span / gores
+        flat = np.stack([(ar[verts] - centre) * w[verts], y[verts]], axis=1)
+        out.append((rows, verts, local.reshape(-1, 3), flat))
+    return out
+
+
+def _signed_areas(flat, tris):
+    a, b, c = flat[tris[:, 0]], flat[tris[:, 1]], flat[tris[:, 2]]
+    return (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+
+
+def _overlaps_itself(flat, tris, across=128):
+    """Does any part of this layout lie on top of another part of it? Every triangle is drawn
+    onto a grid; a square inside two of them is an overlap."""
+    lo = flat.min(axis=0)
+    px = (flat - lo) / (float((flat.max(axis=0) - lo).max()) or 1.0) * across
+    grid = np.zeros((across + 1, across + 1), np.int32)
+    for t in tris:
+        a, b, c = px[t]
+        low = np.floor(np.minimum(np.minimum(a, b), c)).astype(int)
+        high = np.ceil(np.maximum(np.maximum(a, b), c)).astype(int) + 1
+        ys, xs = np.mgrid[low[1]:high[1], low[0]:high[0]]
+        qx, qy = xs + 0.5, ys + 0.5
+        e0 = (b[0] - a[0]) * (qy - a[1]) - (b[1] - a[1]) * (qx - a[0])
+        e1 = (c[0] - b[0]) * (qy - b[1]) - (c[1] - b[1]) * (qx - b[0])
+        e2 = (a[0] - c[0]) * (qy - c[1]) - (a[1] - c[1]) * (qx - c[0])
+        m = 1e-6
+        inside = ((e0 > m) & (e1 > m) & (e2 > m)) | ((e0 < -m) & (e1 < -m) & (e2 < -m))
+        grid[low[1]:high[1], low[0]:high[0]][inside[:grid.shape[0] - low[1], :grid.shape[1] - low[0]]] += 1
+    return bool((grid > 1).any())
+
+
+def _relaxed(points, flat, tris, rounds=400):
+    """The layout eased so its edges come closer to their real lengths: each round, every
+    vertex moves to where its neighbours, each holding its edge at its real length, would on
+    average put it. Returns None if that would fold the layout over itself."""
+    pairs = np.unique(np.sort(np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]), axis=1), axis=0)
+    i, j = pairs[:, 0], pairs[:, 1]
+    real = np.linalg.norm(points[i] - points[j], axis=1)[:, None]
+    degree = np.bincount(np.concatenate([i, j]), minlength=len(flat)).astype(float)[:, None]
+    if (degree == 0).any():
+        return None
+    x = flat.astype(np.float64).copy()
+    for _ in range(rounds):
+        d = x[i] - x[j]
+        reach = d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-15) * real
+        pull = np.zeros_like(x)
+        np.add.at(pull, i, x[j] + reach)
+        np.add.at(pull, j, x[i] - reach)
+        x = pull / degree
+    before, after = _signed_areas(flat, tris), _signed_areas(x, tris)
+    scale = float(np.abs(before).max()) or 1.0
+    if ((np.sign(before) != np.sign(after)) & (np.abs(before) > 1e-9 * scale)).any():
+        return None
+    return x
+
+
+def _by_direction(points, tris):
+    """A surface that won't lie flat in one piece, cut by which way it faces: every triangle
+    goes with the axis its normal is nearest to (six directions), joined pieces of those are
+    each seen straight on, and then eased. [(triangle rows, vertices, their triangles, flat)]."""
+    p = points[tris]
+    normal = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    axis = np.abs(normal).argmax(axis=1)
+    facing = axis * 2 + (normal[np.arange(len(tris)), axis] < 0)
+    piece = _charts(tris, facing)                    # joined across edges, within one direction
+    # A few triangles on their own (a step in a slope) go with a neighbour, if they face its way.
+    size = np.bincount(piece)
+    beside = {}
+    for t, tri in enumerate(tris):
+        for c in range(3):
+            a, b = int(tri[c]), int(tri[(c + 1) % 3])
+            beside.setdefault((min(a, b), max(a, b)), []).append(t)
+    for pair in beside.values():
+        for t, other in ((pair[0], pair[-1]), (pair[-1], pair[0])):
+            if size[piece[t]] < SMALL_PIECE <= size[piece[other]]:
+                way = int(facing[other])
+                if normal[t, way // 2] * (-1 if way % 2 else 1) > 0:
+                    facing[t] = way
+    piece = _charts(tris, facing)
+    out = []
+    for k in range(int(piece.max()) + 1):
+        rows = np.nonzero(piece == k)[0]
+        verts, local = np.unique(tris[rows], return_inverse=True)
+        local = local.reshape(-1, 3)
+        keep = [c for c in range(3) if c != int(facing[rows[0]]) // 2]
+        flat = points[verts][:, keep]
+        better = _relaxed(points[verts], flat, local)
+        if better is not None and not _overlaps_itself(better, local):
+            flat = better
+        elif _overlaps_itself(flat, local):
+            return None
+        out.append((rows, verts, local, flat))
+    return out
+
+
+EASE_ABOVE = 0.05          # a chart stretched more than this is laid out as a round surface
+EASE_TO = 0.03             # ...cut into as few strips as bring it under this
+GORES = (1, 2, 3, 4, 6, 8, 12)
+MOST_PIECES = 48           # cutting by facing is given up if it would make more pieces than this
+SMALL_PIECE = 8            # ...and pieces with fewer triangles than this join a neighbour
+
+
+def _lay_out(points, uvs, tris):
+    """One chart, flat: [(triangle rows, vertices, their triangles, flat UVs in metres)]. Most
+    charts are one piece, their UVs scaled to their real proportions. One that still stretches
+    (it is round) is eased; see `_eased`."""
+    everything = (np.arange(len(tris)), np.arange(len(points)), tris)
+    scale = _true_scale(points, uvs, tris)
+    if not scale:
+        return [everything + (_flat(points),)]
+    plain = uvs * scale
+    error, weight = _edge_error(points, plain, tris)
+    best, least = [everything + (plain,)], math.sqrt(error / weight) if weight else 0.0
+    if least <= EASE_ABOVE:
+        return best
+    for gores in GORES:
+        for along in (0, 1):
+            pieces = _eased(points, uvs, tris, along, gores)
+            if not pieces:
+                continue
+            error = sum(_edge_error(points[v], f, t)[0] for _r, v, t, f in pieces)
+            stretch = math.sqrt(error / weight)
+            if stretch < least - 1e-9:
+                best, least = pieces, stretch
+        if least <= EASE_TO:
+            break
+    if least > EASE_TO:                              # still stretched: ease each piece's edges
+        eased = []
+        for rows, verts, sub, flat in best:
+            better = _relaxed(points[verts], flat, sub)
+            if better is not None and _overlaps_itself(better, sub):
+                better = None
+            eased.append((rows, verts, sub, flat if better is None else better))
+        error = sum(_edge_error(points[v], f, t)[0] for _r, v, t, f in eased)
+        if math.sqrt(error / weight) < least:
+            best, least = eased, math.sqrt(error / weight)
+    if least > EASE_ABOVE:                           # it won't lie flat in these pieces: cut by facing
+        cut = _by_direction(points, tris)
+        if cut and len(cut) <= MOST_PIECES:
+            error = sum(_edge_error(points[v], f, t)[0] for _r, v, t, f in cut)
+            if math.sqrt(error / weight) < least:
+                best = cut
+    return best
+
+
 def _flat(points):
     """UVs for a chart that has none: its points laid flat on its own best plane, in metres."""
     centred = points - points.mean(axis=0)
@@ -267,17 +468,12 @@ def atlas(points, uvs, tris, owner, margin=0.01):
         mine = np.nonzero(chart == c)[0]
         used, local = np.unique(tris[mine], return_inverse=True)
         local = local.reshape(-1, 3)
-        p, uv = points[used], uvs[used]
-        scale = _true_scale(p, uv, local)
-        flat = uv * scale if scale else _flat(p)
-        a, b = local[:, [0, 1, 2]].reshape(-1), local[:, [1, 2, 0]].reshape(-1)
-        real = np.linalg.norm(p[b] - p[a], axis=1)
-        drawn = np.linalg.norm(flat[b] - flat[a], axis=1)
-        error += float(((drawn - real) ** 2).sum())
-        weight += float((real ** 2).sum())
-        if np.ptp(flat[:, 1]) > np.ptp(flat[:, 0]):             # lay every chart on its side
-            flat = flat[:, ::-1]
-        pieces.append((mine, used, local, flat - flat.min(axis=0)))
+        for rows, verts, sub, flat in _lay_out(points[used], uvs[used], local):
+            e, w = _edge_error(points[used][verts], flat, sub)
+            error, weight = error + e, weight + w
+            if np.ptp(flat[:, 1]) > np.ptp(flat[:, 0]):         # lay every piece on its side
+                flat = flat[:, ::-1]
+            pieces.append((mine[rows], used[verts], sub, flat - flat.min(axis=0)))
     span = math.sqrt(sum(float(np.prod(f.max(axis=0))) for _m, _p, _l, f in pieces)) or 1.0
     cut = []                                      # a strip longer than the square is cut into lengths
     for mine, came, local, flat in pieces:
