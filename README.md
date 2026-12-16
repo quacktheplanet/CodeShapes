@@ -187,4 +187,8 @@ case in `tests/test_browser.py` that holds them equal.
 
 ## Licence
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). You can use Code Shapes in your own tools, open or closed, as long as
+the copyright notice stays with it.
+
+Code Shapes uses [Manifold](https://github.com/elalish/manifold) for booleans, which is under
+the Apache-2.0 licence.
