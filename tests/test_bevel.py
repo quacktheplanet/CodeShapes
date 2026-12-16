@@ -216,6 +216,94 @@ def test_corners():
     check(info["stretch"] < 0.02, f"the UV layout takes the corner pieces in its stride ({info['stretch'] * 100:.1f}% stretch)")
 
 
+def slope(degrees, lift):
+    """A big slab, tilted both ways and taken off the top: what is left has a sloping top face."""
+    return ("part slope subtract\n  profile\n    move -0.3, -0.3\n    line 0.3, -0.3\n    line 0.3, 0.3\n    line -0.3, 0.3\n    close\n"
+            f"  extrude 0.2\n  rotate y {degrees}\n  rotate x {degrees / 2}\n  translate z {lift}\n")
+
+
+def diamond(mode):
+    """A square bar set cornerwise into the box's long side, stopping short of top and bottom:
+    taken away it leaves a V groove with two flat ends, added it leaves a ridge with two."""
+    return (f"part notch {mode}\n  profile\n    move 0.06, 0\n    line 0.05, 0.01\n    line 0.04, 0\n    line 0.05, -0.01\n    close\n"
+            "  extrude 0.015\n  translate z 0.005\n")
+
+
+def area(result):
+    v = result.verts.astype(float)
+    return 0.5 * float(np.linalg.norm(np.cross(v[result.tris[:, 1]] - v[result.tris[:, 0]], v[result.tris[:, 2]] - v[result.tris[:, 0]]), axis=1).sum())
+
+
+def test_ends():
+    # an edge that stops at a sloping face: its bevel stops on that face's plane. A chamfer
+    # then takes (or adds) a three-sided prism cut off on the slant, whose volume is its
+    # cross-section times its height under the middle of the cross-section.
+    w = 0.004
+    for degrees in (8, -8):
+        named = BOX.replace("line 0.1, 0.06\n", "line 0.1, 0.06   as back\n") + slope(degrees, 0.02)
+        plain = built(named)
+        top = plain.verts.astype(float)
+        top = top[top[:, 2] > 1e-6]
+        fit = np.linalg.lstsq(np.c_[np.ones(len(top)), top[:, :2]], top[:, 2], rcond=None)[0]
+        want = w * w / 2 * float(fit @ [1, 0.1 - w / 3, 0.06 - w / 3]) * 1e6
+        got = cm3(plain) - cm3(built(named + f"finish\n  bevel back {w} segments 1\n"))
+        check(abs(got - want) < 1e-6, f"an upright that ends at a top sloping {degrees} degrees: its chamfer ends on the slope, "
+              f"taking {got:.6f} cm3 (worked out: {want:.6f})")
+        ell = ELL + slope(degrees / 2, 0.015)
+        plain = built(ell)
+        top = plain.verts.astype(float)
+        top = top[top[:, 2] > 1e-6]
+        fit = np.linalg.lstsq(np.c_[np.ones(len(top)), top[:, :2]], top[:, 2], rcond=None)[0]
+        want = w * w / 2 * float(fit @ [1, 0.04 + w / 3, 0.04 + w / 3]) * 1e6
+        filled = built(ell + f"finish\n  bevel vertical concave {w} segments 1\n")
+        check(abs(cm3(filled) - cm3(plain) - want) < 1e-5 and filled.genus == 0,
+              f"an inside upright under the same kind of slope: its filling ends flush in the slope ({cm3(filled) - cm3(plain):.6f} cm3, worked out {want:.6f})")
+        every = built(ell + f"finish\n  bevel {w} segments 3\n")
+        check(every.genus == 0 and not every.notes and area(every) < area(plain),
+              "and with every edge bevelled, the rim goes round the filling's end: one closed solid, with less surface than before")
+    # a groove that stops short: the edge between its side and its flat end runs out to a
+    # point at the rim, where there is no room for a filling. It fades to nothing there.
+    w = 0.002
+    tips = np.array([(0.04, 0, 0.02), (0.06, 0, 0.02), (0.04, 0, 0.005), (0.06, 0, 0.005)])
+    reach = lambda result: max(float(np.linalg.norm(result.verts.astype(float) - tip, axis=1).min()) for tip in tips)
+    plain = built(BOX + diamond("subtract"))
+    for n in (1, 3):
+        inside = built(BOX + diamond("subtract") + f"finish\n  bevel concave {w} segments {n}\n")
+        v = inside.verts.astype(float)
+        check(inside.genus == 0 and reach(inside) < 1e-7 and float(v[:, 1].min()) > -1e-9 and 0 < cm3(inside) - cm3(plain) < 0.2,
+              f"a groove's inside edges filled, {n} segment{'s' if n > 1 else ''}: at the rim the filling has faded to nothing, "
+              f"so the rim's corners are where they were and nothing stands proud of the side ({cm3(inside) - cm3(plain):.4f} cm3 added)")
+        outside = built(BOX + diamond("subtract") + f"finish\n  bevel notch convex {w} segments {n}\n")
+        v = outside.verts.astype(float)
+        near = v[(v[:, 0] > 0.03) & (v[:, 0] < 0.07) & (v[:, 1] < 0.03)]
+        check(outside.genus == 0 and near[:, 2].min() > 0.005 - w - 1e-6 and near[:, 2].max() < 0.02 + w + 1e-6,
+              f"its rim cut, {n} segment{'s' if n > 1 else ''}: the cut along each side stops at the groove's end, "
+              f"and the end's own cut is all there is beyond it")
+        every = built(BOX + diamond("subtract") + f"finish\n  bevel {w} segments {n}\n")
+        check(every.genus == 0 and not every.notes and area(every) < area(plain) and float(every.verts[:, 1].min()) > -1e-9,
+              "inside and out together: one closed solid, less surface than before")
+    # the same bar added is a ridge: now it is the cut along its end's edge that has no room
+    plain = built(BOX + diamond("add"))
+    for n in (1, 3):
+        ridge = built(BOX + diamond("add") + f"finish\n  bevel notch convex {w} segments {n}\n")
+        v = ridge.verts.astype(float)
+        dug = ((v > 1e-7) & (v < np.array([0.1, 0.06, 0.04]) - 1e-7)).all(axis=1)
+        check(ridge.genus == 0 and reach(ridge) < 1e-7 and not dug.any() and cm3(ridge) < cm3(plain),
+              f"a ridge's outside edges cut, {n} segment{'s' if n > 1 else ''}: where its end meets the side the cut has faded to nothing, "
+              "and no cut reaches into the box behind it")
+        every = built(BOX + diamond("add") + f"finish\n  bevel {w} segments {n}\n")
+        check(every.genus == 0 and not every.notes and area(every) < area(plain), "inside and out together: one closed solid, less surface than before")
+    # the knob's grip flutes are 1.2 mm grooves that run out at both ends
+    with open(os.path.join(ROOT, "examples", "knob.shape"), encoding="utf-8") as fh:
+        knob = fh.read()
+    plain = built(knob)
+    for pick, sign in (("convex", -1), ("concave", 1), ("", -1)):
+        got = built(knob + f"finish\n  bevel {pick} 0.0003 segments 2\n")
+        check(got.genus == 0 and not got.notes and area(got) < area(plain) and (got.volume - plain.volume) * sign > 0,
+              f"knob, {pick or 'every'} edge{'s' if pick else ''}: 18 flutes bevelled to their ends, one closed solid, less surface "
+              f"({area(plain) * 1e4:.2f} to {area(got) * 1e4:.2f} cm2)")
+
+
 def test_examples():
     for name, tail in (("knob", "finish\n  bevel 0.0003 segments 2\n"), ("fitting", "finish\n  bevel 0.001 segments 2\n"),
                        ("housing", "finish\n  bevel 0.0005 segments 2\n"), ("gear", "finish\n  bevel 0.0003 segments 2\n"),
@@ -243,6 +331,7 @@ def main():
     test_volumes()
     test_picking()
     test_corners()
+    test_ends()
     test_examples()
     print(f"\nAll {_checks} checks passed.")
 

@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.12.2 (December 2026)
+
+Bevels end cleanly. Before, a bevel stopped square at the end of its edge, which cut a nick
+into whatever was there or left a step. The package and the browser build do all of this the
+same way.
+
+- **A bevel ends on the face its edge stops at.** An upright under a sloping top is bevelled
+  right up to the slope, and an inside corner's filling ends flush in it, so a bevel on the
+  top's rim goes round the filling as it does on a flat top.
+- **A bevel fades out where there is no room for it.** The edge between a groove's side and
+  its flat end runs into a corner at the rim that is narrower than the bevel. The bevel now
+  narrows to nothing there. The knob's 18 grip flutes are the case this was done for: every
+  edge of the knob can be bevelled at 0.3 mm and the flutes' ends come out clean.
+- **Two different edges meeting at a corner.** A groove's rim and the rim of its flat end
+  meet at an angle, with different faces. Each bevel stops at the other's face, and the
+  corner gets only what both would cut, so neither runs on into the other's side.
+- **Fixed: bevels on faces a boolean had left slivers in** could come out a little off (a
+  tenth of a micrometre on a 4 mm bevel), and differently in the package and the browser.
+  A triangle now takes the direction of the flat face it belongs to, not its own.
+- **Fixed: a rim's bevel going round a bend on a sloping face** left thin fins where two
+  pieces met. The pieces now meet on the plane through the lines their faces meet on.
+
 ## 0.12.1 (December 2026)
 
 - **Fixed: a closed outline revolved part of the way round was left open.** A washer's

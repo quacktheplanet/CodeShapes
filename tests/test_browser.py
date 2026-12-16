@@ -839,9 +839,26 @@ part block intersect
 with open(os.path.join(ROOT, "examples", "column.shape"), encoding="utf-8") as _fh:
     CSG_SOURCES["twisted column (a surface with a bore cut)"] = _fh.read()
 for _name, _tail in (("fitting", "finish\n  bevel 0.001 segments 2\n"), ("gear", "finish\n  bevel vertical 0.0003 segments 2\n"),
-                     ("knob", "finish\n  bevel 0.0003 segments 2\n"), ("stone", "")):
-    with open(os.path.join(ROOT, "examples", _name + ".shape"), encoding="utf-8") as _fh:
+                     ("knob", "finish\n  bevel 0.0003 segments 2\n"), ("knob, outside edges", "finish\n  bevel convex 0.0003 segments 2\n"),
+                     ("knob, inside edges", "finish\n  bevel concave 0.0003 segments 3\n"),
+                     ("housing", "finish\n  bevel 0.0005 segments 2\n"), ("stone", "")):
+    with open(os.path.join(ROOT, "examples", _name.split(",")[0] + ".shape"), encoding="utf-8") as _fh:
         CSG_SOURCES[f"bevel: example {_name}"] = _fh.read() + _tail
+# bevels that end at a sloping face, and ones that run out where there is no room for them
+_SLOPE = ("part slope subtract\n  profile\n    move -0.3, -0.3\n    line 0.3, -0.3\n    line 0.3, 0.3\n    line -0.3, 0.3\n    close\n"
+          "  extrude 0.2\n  rotate y {0}\n  rotate x {1}\n  translate z {2}\n")
+_BAR = ("part notch {0}\n  profile\n    move 0.06, 0\n    line 0.05, 0.01\n    line 0.04, 0\n    line 0.05, -0.01\n    close\n"
+        "  extrude 0.015\n  translate z 0.005\n")
+CSG_SOURCES.update({
+    "bevel: an upright's chamfer ending on a sloping top": _BOX.replace("line 0.1, 0.06\n", "line 0.1, 0.06  as back\n") + _SLOPE.format(8, 4, 0.02) + "finish\n  bevel back 0.004 segments 1\n",
+    "bevel: an inside upright's filling ending flush in a sloping top": _ELL + _SLOPE.format(-4, -2, 0.015) + "finish\n  bevel vertical concave 0.004 segments 3\n",
+    "bevel: an L under a sloping top, every edge, the rim going round the filling's end": _ELL + _SLOPE.format(4, 2, 0.015) + "finish\n  bevel 0.004 segments 3\n",
+    "bevel: a groove that stops short, its inside edges fading out at the rim": _BOX + _BAR.format("subtract") + "finish\n  bevel concave 0.002 segments 3\n",
+    "bevel: a groove that stops short, its rim, the cuts meeting at its ends": _BOX + _BAR.format("subtract") + "finish\n  bevel notch convex 0.002 segments 2\n",
+    "bevel: a groove that stops short, every edge": _BOX + _BAR.format("subtract") + "finish\n  bevel 0.002 segments 3\n",
+    "bevel: a ridge that stops short, its end's edges fading out at the side": _BOX + _BAR.format("add") + "finish\n  bevel notch convex 0.002 segments 1\n",
+    "bevel: a ridge that stops short, every edge": _BOX + _BAR.format("add") + "finish\n  bevel 0.002 segments 3\n",
+})
 with open(os.path.join(ROOT, "examples", "glazed.shape"), encoding="utf-8") as _fh:
     SOURCES["glazed pot (color, roughness and metal change no geometry)"] = (_fh.read(), [{}, {"drip": 0.2, "height": 0.12}])
 with open(os.path.join(ROOT, "examples", "stone.shape"), encoding="utf-8") as _fh:
