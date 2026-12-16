@@ -214,9 +214,6 @@ What it does not do yet:
   follows it round bends. Where three bevelled edges meet at other angles, the corner is
   where the three cuts cross, and very small features (a bevel as wide as the detail it meets)
   can leave a nick.
-- **A closed outline revolved part of the way round is left open** at its two ends, so it
-  can't be cut or bevelled. A full turn, or an open outline that starts and ends on the axis,
-  is fine.
 - **The live page shows plain colours only.** It doesn't draw looks that change from place to
   place, or roughness and metal; export a `.glb` to see those.
 - **Baking occlusion takes a while**: 9 to 15 seconds for a 256-texel map of the examples,

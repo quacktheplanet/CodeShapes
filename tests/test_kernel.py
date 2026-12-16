@@ -115,6 +115,18 @@ def test_profiles_and_solids():
     check(len(pole.tris) == 2 * 24, f"and triangles where the quads collapsed ({len(pole.tris)})")
     check(solids._signed_volume(pole) > 0, "and its faces point outward")
 
+    # a closed outline turned part of the way round has a flat end at each side, like any part turn
+    washer = solids.Profile().move(2, 0).line(5, 0).line(5, 1).line(2, 1).close()
+    for degrees in (270, 90, -120):
+        wedge = solids.revolve(washer, segments=48, degrees=degrees)
+        counts = edge_counts(wedge)
+        check(all(c == 2 for c in counts.values()) and solids._signed_volume(wedge) > 0 and len(wedge.tags.get("cap", ())) == 8,
+              f"a washer turned {degrees} degrees is closed, faces outward, and both ends' outlines are tagged `cap`")
+        check(abs(solids._signed_volume(wedge) / 6 / (abs(degrees) / 360 * math.pi * 21) - 1) < 0.004,
+              f"and holds {abs(degrees)}/360 of a washer's volume")
+    check("cap" not in solids.revolve(washer, segments=48).tags, "a full turn has no ends, so no caps")
+    check(not all(c == 2 for c in edge_counts(solids.revolve(washer, segments=48, degrees=90, cap=False)).values()),
+          "and `cap=False` still leaves a part turn open")
     # extrude
     square = solids.Profile().move(-1, -1).line(1, -1).line(1, 1).line(-1, 1).close()
     block = solids.extrude(square, depth=3)
