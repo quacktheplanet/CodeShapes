@@ -666,7 +666,20 @@ def main():
     print(("\nFAIL" if _failed else f"\nALL {_checks} CHECKS PASSED"), flush=True)
 
 
+_BOX = "part box\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.06\n    line 0, 0.06\n    close\n  extrude 0.04\n"
+_ELL = ("part ell\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.04\n    line 0.04, 0.04\n    line 0.04, 0.1\n"
+        "    line 0, 0.1\n    close\n  extrude 0.03\n")
+_HOLE = ("part hole subtract\n  profile\n    move 0.03, 0.02\n    line 0.05, 0.02\n    line 0.05, 0.04\n    line 0.03, 0.04\n"
+         "    close\n  extrude 0.1\n  translate z -0.03\n")
 CSG_SOURCES = {
+    "bevel: every edge of a box chamfered": _BOX + "finish\n  bevel 0.005 segments 1\n",
+    "bevel: a box's uprights rounded, then its top chamfered": _BOX + "finish\n  bevel vertical 0.005 segments 3\n  bevel top 0.002 segments 1\n",
+    "bevel: an L, outside corners cut and the inside one filled": _ELL + "finish\n  bevel vertical 0.004 segments 4\n",
+    "bevel: a hexagon's top, meeting at mitres": "part hex\n  profile\n    repeat k 6\n      line 0.05 * cos(k / 6 * tau), 0.05 * sin(k / 6 * tau)\n    close\n  extrude 0.03\nfinish\n  bevel top 0.004 segments 2\n",
+    "bevel: the rims a hole left, and the part's own bevel": _BOX + "  bevel bottom 0.003 segments 2\n" + _HOLE + "finish\n  bevel cut 0.001 segments 2\n",
+    "bevel: picked by a part's name, with an angle": _BOX + _HOLE + "finish\n  bevel hole vertical 0.002 segments 3 angle 45\n",
+    "bevel: every edge of the hole, inside corners and rims": _BOX + _HOLE + "finish\n  bevel hole 0.002 segments 3\n",
+    "bevel: a name that isn't built yet is left off": _BOX.replace("line 0.1, 0\\n", "line 0.1, 0  as lip\\n") + "finish\n  bevel cap 0.002\n  bevel convex 0.002 segments 1\n",
     "flanged fitting": """
 param flange_r 0.08 0.04 0.15
 param neck_r   0.035 0.02 0.06
@@ -736,6 +749,10 @@ part block intersect
 
 with open(os.path.join(ROOT, "examples", "column.shape"), encoding="utf-8") as _fh:
     CSG_SOURCES["twisted column (a surface with a bore cut)"] = _fh.read()
+for _name, _tail in (("fitting", "finish\n  bevel 0.001 segments 2\n"), ("gear", "finish\n  bevel vertical 0.0003 segments 2\n"),
+                     ("knob", "finish\n  bevel 0.0003 segments 2\n"), ("stone", "")):
+    with open(os.path.join(ROOT, "examples", _name + ".shape"), encoding="utf-8") as _fh:
+        CSG_SOURCES[f"bevel: example {_name}"] = _fh.read() + _tail
 with open(os.path.join(ROOT, "examples", "glazed.shape"), encoding="utf-8") as _fh:
     SOURCES["glazed pot (color, roughness and metal change no geometry)"] = (_fh.read(), [{}, {"drip": 0.2, "height": 0.12}])
 with open(os.path.join(ROOT, "examples", "stone.shape"), encoding="utf-8") as _fh:
@@ -751,7 +768,8 @@ const wasm = await Module(); wasm.setup();
 const cases = JSON.parse(fs.readFileSync(process.argv[4], "utf8")), out = {};
 for (const [key, src] of Object.entries(cases)) {
   try {
-    const r = CodeShapes.combine(CodeShapes.parse(src).buildParts(), wasm);
+    const shape = CodeShapes.parse(src);
+    const r = CodeShapes.combine(shape.buildParts(), wasm, shape.finishBevels());
     const faces = CodeShapes.polygonsOf(r);
     out[key] = { verts: Array.from(r.verts), tris: Array.from(r.tris), parts: Array.from(r.partOfTri), genus: r.genus, volume: r.volume, ms: r.ms,
                  polys: faces.polys, owners: faces.owners };
@@ -794,7 +812,8 @@ def csg_parity(node):
     finally:
         shutil.rmtree(work, ignore_errors=True)
     for key, src in CSG_SOURCES.items():
-        mine, want = got[key], csg.combine(language.parse(src).build_parts())
+        shape = language.parse(src)
+        mine, want = got[key], csg.combine(shape.build_parts(), shape.finish_options().get("bevels", []))
         if "error" in mine:
             check(False, f"booleans, {key}: js failed: {mine['error']}")
             continue
@@ -806,6 +825,18 @@ def csg_parity(node):
             abs(areas_js[k] - areas_py[k]) <= 1e-9 * max(areas_py[k], 1e-12) for k in areas_py)
         same_box = np.allclose(verts.min(axis=0), want.verts.min(axis=0), atol=1e-9) and \
             np.allclose(verts.max(axis=0), want.verts.max(axis=0), atol=1e-9)
+        if key.startswith("bevel:") and not exact:
+            # A filled inside corner's bar ends flat against a face of the solid. Which part
+            # owns that hair-thin shared strip, and how the flat faces round it are cut into
+            # triangles, can come out differently in the two engines; the solid is the same
+            # (volume and area to seven figures: the corners are stored as 32-bit numbers).
+            total = sum(areas_py.values())
+            check(mine["genus"] == want.genus and abs(mine["volume"] - want.volume) <= 1e-7 * max(want.volume, 1e-12)
+                  and abs(sum(areas_js.values()) - total) <= 1e-7 * total and same_box
+                  and all(abs(areas_js.get(k, 0.0) - areas_py[k]) <= 1e-4 * total for k in areas_py),
+                  f"booleans, {key}: the same solid in python and js — genus {want.genus}, volume and area to seven figures, bounds "
+                  f"({len(want.tris)} and {len(mine['tris']) // 3} triangles)")
+            continue
         check(len(mine["tris"]) // 3 == len(want.tris) and mine["genus"] == want.genus
               and abs(mine["volume"] - want.volume) <= 1e-9 * max(want.volume, 1e-12) and same_areas and same_box,
               f"booleans, {key}: the same solid in python and js — genus {want.genus}, {len(want.tris)} "

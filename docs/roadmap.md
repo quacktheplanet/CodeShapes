@@ -49,10 +49,10 @@ These are the steps proposed in [design.md](design.md), in order.
 
 ### Bevels
 
-- **Bevels are partial.** The Python package builds `bevel` on export, picking edges by angle,
-  direction, part, `cut` and `join`. Still to do: picking by `cap` and by `as` names (they need
-  step 1 above); the browser build, so the live page shows bevels; a rounded patch where three
-  bevelled edges meet; and one UV chart per bevelled run instead of one per edge.
+- **Bevels are partial.** The Python package and the browser build both build `bevel`, picking
+  edges by angle, direction, part, `cut` and `join`. Still to do: picking by `cap` and by `as`
+  names (they need step 1 above); a rounded patch where three bevelled edges meet; and one UV
+  chart per bevelled run instead of one per edge.
 
 ### Cloth and growth
 
