@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.13.0 (December 2026)
+
+- **Round corners at any angle.** A corner where three bevelled edges meet used to get a
+  round patch only if it was square (a box, a pocket). Everywhere else the three cuts
+  crossed and left a peak, or at a sharp corner a mess. Now any such corner gets a patch:
+  the corners of a three-sided block, of a block with sloping sides, of a three-sided
+  pocket's floor. With one segment the corner is cut flat, and its volume matches slicing
+  the same planes off by hand to seven figures on four test shapes. With more, the patch
+  meets each of the three edges' rounds exactly along that round's own arc; those rounds
+  have different radii when the corner is not square, so the patch is not part of a ball
+  there. The package and the browser build make the same corners, vertex for vertex.
+- Still plain: where more than three bevelled edges meet, where two are closer than 30
+  degrees, where the edges lie on a curved surface, or where an edge is too short for the
+  corners at its ends, the cuts cross as before. A corner far from square is a little less
+  smooth than its edges: with 8 segments its facets turn up to 28 degrees where the edges'
+  turn 16.
+
 ## 0.12.2 (December 2026)
 
 Bevels end cleanly. Before, a bevel stopped square at the end of its edge, which cut a nick

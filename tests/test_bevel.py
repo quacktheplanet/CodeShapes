@@ -304,6 +304,105 @@ def test_ends():
               f"({area(plain) * 1e4:.2f} to {area(got) * 1e4:.2f} cm2)")
 
 
+TRI = "part tri\n  profile\n    move 0, 0\n    line 0.08, 0\n    line 0.04, 0.0693\n    close\n  extrude 0.03\n"
+KITE = "part kite\n  profile\n    move 0, 0\n    line 0.09, 0.01\n    line 0.07, 0.07\n    line 0.02, 0.05\n    close\n  extrude 0.03\n"
+SLOPED = "part block\n  profile\n    move 0, 0\n    line 0.08, 0\n    line 0.08, 0.06\n    line 0, 0.06\n    close\n  extrude 0.04 taper 0.6\n"
+WEDGE = "part wedge\n  profile\n    move 0, 0\n    line 0.08, 0\n    line 0.06, 0.05\n    close\n  extrude 0.04 taper 0.7\n"
+TRI_POCKET = "part pocket subtract\n  profile\n    move 0.02, 0.01\n    line 0.08, 0.015\n    line 0.045, 0.05\n    close\n  extrude 0.1\n  translate z 0.02\n"
+
+
+def sharpest(result):
+    """The most the surface turns across any one edge, in degrees, leaving out slivers (whose
+    direction is no better than the last digit of their corners)."""
+    v = result.verts.astype(float)
+    t = result.tris
+    edges = bevel.find_edges(v, t, result.part_of_tri)
+    size = 0.5 * np.linalg.norm(np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]]), axis=1)
+    longest = np.max([np.linalg.norm(v[t[:, a]] - v[t[:, (a + 1) % 3]], axis=1) for a in range(3)], axis=0)
+    good = size / np.maximum(longest ** 2, 1e-30) > 1e-4
+    return float(edges["turn"][good[edges["t1"]] & good[edges["t2"]]].max())
+
+
+def chamfered_by_hand(plain, w):
+    """`plain` (a shape with flat faces, every corner an outside one where three edges meet)
+    with every edge chamfered and every corner cut flat, made a different way: a plane sliced
+    off along each edge, a `w` from it on both faces, and one off each corner, through the
+    three points that are a `w` from both edges of a face."""
+    import manifold3d
+    points = plain.verts.astype(np.float64)
+    edges = bevel.find_edges(points, plain.tris, plain.part_of_tri)
+    sharp = np.nonzero(edges["turn"] > 30)[0]
+    solid = manifold3d.Manifold(manifold3d.Mesh(vert_properties=np.ascontiguousarray(plain.verts, np.float32),
+                                                tri_verts=np.ascontiguousarray(plain.tris, np.uint32)))
+    inside = points.mean(axis=0)
+
+    def sliced(solid, on, normal):
+        if float(np.dot(inside - on, normal)) < 0:
+            normal = -normal
+        return solid.trim_by_plane(tuple(float(x) for x in normal), float(np.dot(on, normal)))
+    at = {}
+    for k in sharp:
+        along = edges["along"][k]
+        d1 = np.cross(edges["n1"][k], along)
+        solid = sliced(solid, points[edges["a"][k]] + w * d1, bevel._unit(edges["n1"][k] + edges["n2"][k]))
+        at.setdefault(int(edges["a"][k]), []).append(along)
+        at.setdefault(int(edges["b"][k]), []).append(-along)
+    for vertex, away in at.items():
+        assert len(away) == 3
+        on = []
+        for i, j in ((0, 1), (0, 2), (1, 2)):
+            sine = math.sqrt(1 - float(np.dot(away[i], away[j])) ** 2)
+            on.append(points[vertex] + (w / sine) * (away[i] + away[j]))
+        solid = sliced(solid, on[0], bevel._unit(np.cross(on[1] - on[0], on[2] - on[0])))
+    return solid.volume()
+
+
+def test_any_corner():
+    # corners that are not square: three edges at any angles, as long as each pair shares a face
+    w = 0.004
+    for name, source in (("a three-sided block (60 degree corners)", TRI), ("a kite (no two corners alike)", KITE),
+                         ("a block with sloping sides", SLOPED), ("a wedge with a 40 degree corner", WEDGE)):
+        plain = built(source)
+        flat = built(source + f"finish\n  bevel {w} segments 1\n")
+        want = chamfered_by_hand(plain, w)
+        corners = len({tuple(p) for p in np.round(plain.verts.astype(float), 6)})
+        check(abs(flat.volume - want) < 2e-7 * want and flat.genus == 0 and len(flat.tris) == 2 * (len(flat.verts) - 2),
+              f"{name}, chamfered all over: each of its {corners} corners is cut flat, through the three points a width from "
+              f"two edges; the volume is what slicing those planes off by hand leaves ({flat.volume * 1e6:.5f} cm3)")
+        volumes = [built(source + f"finish\n  bevel {w} segments {n}\n").volume for n in (1, 2, 4, 8)]
+        check(all(a < b for a, b in zip(volumes, volumes[1:])) and volumes[3] - volumes[2] < 0.3 * (volumes[2] - volumes[1]),
+              f"{name}, rounded: more segments take less off, and less each time ({', '.join(f'{x * 1e6:.4f}' for x in volumes)} cm3)")
+        fine = built(source + f"finish\n  bevel {w} segments 8\n")
+        step = max(float(bevel.find_edges(plain.verts.astype(float), plain.tris, plain.part_of_tri)["turn"].max()) / 8, 90 / 8)
+        check(fine.genus == 0 and not fine.notes and sharpest(fine) < 2 * step,
+              f"{name}, 8 segments: no crease left anywhere; the surface turns at most {sharpest(fine):.1f} degrees across an edge "
+              f"(its bars turn {step:.1f} a step)")
+    # the patch's borders are the bars' own arcs. The upright at the three-sided block's 60
+    # degree corner has a tighter round than the base's edges: its sides touch the faces a
+    # width from the edge, so its radius is the width times the tangent of half the corner's angle.
+    fine = built(TRI + f"finish\n  bevel {w} segments 6\n")
+    v = fine.verts.astype(float)
+    half = 0.5 * math.atan2(0.0693, 0.04)                       # half the corner's angle (all but 30 degrees)
+    radius = w * math.tan(half)
+    from_axis = np.linalg.norm(v[:, :2] - np.array([w, radius]), axis=1)
+    near = (np.linalg.norm(v[:, :2], axis=1) < 0.01) & (v[:, 2] < 0.01)
+    on_bar = near & (np.abs(v[:, 2] - w) < 1e-7)
+    check(int(on_bar.sum()) == 7 and np.abs(from_axis[on_bar] - radius).max() < 1e-8,
+          f"where the upright's bar meets its corner's patch, the border's 7 points are on the bar's own round "
+          f"({radius * 1000:.2f} mm, against {w * 1000:.0f} mm for the base's edges) and square to the edge")
+    # inside corners the same way: a three-sided pocket's floor
+    plain = built(BOX + TRI_POCKET)
+    filled = built(BOX + TRI_POCKET + "finish\n  bevel pocket concave 0.003 segments 4\n")
+    every = built(BOX + TRI_POCKET + "finish\n  bevel 0.003 segments 4\n")
+    check(filled.genus == 0 and filled.volume > plain.volume and area(filled) < area(plain) and sharpest(filled) < 91,
+          "a three-sided pocket's inside edges filled: a patch in each of the floor's corners")
+    check(every.genus == 0 and not every.notes and area(every) < area(filled),
+          "and with its rim bevelled too, the rim goes round each filling")
+    # an edge too short for the pieces at its two ends gets none, and the cuts cross there
+    short = built(TRI.replace("extrude 0.03", "extrude 0.006") + "finish\n  bevel 0.004 segments 2\n")
+    check(short.genus == 0 and short.volume > 0, "a plate too thin for corner pieces is still bevelled, with the cuts crossing")
+
+
 def test_examples():
     for name, tail in (("knob", "finish\n  bevel 0.0003 segments 2\n"), ("fitting", "finish\n  bevel 0.001 segments 2\n"),
                        ("housing", "finish\n  bevel 0.0005 segments 2\n"), ("gear", "finish\n  bevel 0.0003 segments 2\n"),
@@ -332,6 +431,7 @@ def main():
     test_picking()
     test_corners()
     test_ends()
+    test_any_corner()
     test_examples()
     print(f"\nAll {_checks} checks passed.")
 

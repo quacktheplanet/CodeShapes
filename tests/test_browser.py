@@ -849,6 +849,19 @@ _SLOPE = ("part slope subtract\n  profile\n    move -0.3, -0.3\n    line 0.3, -0
           "  extrude 0.2\n  rotate y {0}\n  rotate x {1}\n  translate z {2}\n")
 _BAR = ("part notch {0}\n  profile\n    move 0.06, 0\n    line 0.05, 0.01\n    line 0.04, 0\n    line 0.05, -0.01\n    close\n"
         "  extrude 0.015\n  translate z 0.005\n")
+_TRI = "part tri\n  profile\n    move 0, 0\n    line 0.08, 0\n    line 0.04, 0.0693\n    close\n  extrude 0.03\n"
+_KITE = "part kite\n  profile\n    move 0, 0\n    line 0.09, 0.01\n    line 0.07, 0.07\n    line 0.02, 0.05\n    close\n  extrude 0.03\n"
+_WEDGE = "part wedge\n  profile\n    move 0, 0\n    line 0.08, 0\n    line 0.06, 0.05\n    close\n  extrude 0.04 taper 0.7\n"
+_TRI_POCKET = ("part pocket subtract\n  profile\n    move 0.02, 0.01\n    line 0.08, 0.015\n    line 0.045, 0.05\n    close\n"
+               "  extrude 0.1\n  translate z 0.02\n")
+CSG_SOURCES.update({
+    "bevel: a three-sided block chamfered all over, its corners cut flat": _TRI + "finish\n  bevel 0.004 segments 1\n",
+    "bevel: a three-sided block rounded all over, a patch at each 60 degree corner": _TRI + "finish\n  bevel 0.004 segments 4\n",
+    "bevel: a kite, no two corners alike": _KITE + "finish\n  bevel 0.004 segments 3\n",
+    "bevel: a tapered wedge with a 40 degree corner": _WEDGE + "finish\n  bevel 0.004 segments 3\n",
+    "bevel: a three-sided pocket, its floor's corners filled with patches": _BOX + _TRI_POCKET + "finish\n  bevel pocket concave 0.003 segments 3\n",
+    "bevel: a box with a three-sided pocket, every edge": _BOX + _TRI_POCKET + "finish\n  bevel 0.003 segments 2\n",
+})
 CSG_SOURCES.update({
     "bevel: an upright's chamfer ending on a sloping top": _BOX.replace("line 0.1, 0.06\n", "line 0.1, 0.06  as back\n") + _SLOPE.format(8, 4, 0.02) + "finish\n  bevel back 0.004 segments 1\n",
     "bevel: an inside upright's filling ending flush in a sloping top": _ELL + _SLOPE.format(-4, -2, 0.015) + "finish\n  bevel vertical concave 0.004 segments 3\n",
