@@ -38,7 +38,9 @@ These are the steps proposed in [design.md](design.md), in order.
    map carries the rest. Ambient occlusion can be baked too. *Still to do:* height maps; a faster occlusion bake; choosing the mesh's detail
    from a tolerance instead of a `--refine` number; rounds and bevels as map detail; parts
    that are moved or copied after their displace (they are built in full today).
-4. **Materials as code.** Colour and roughness as functions of position.
+4. **Materials as code.** *Done in Python:* `color`, `roughness` and `metal` as maths of
+   position, exported as glTF materials and painted into textures where they vary. *Still to
+   do:* the same in the live page.
 5. **Hand-made meshes as parts.** Import a mesh, then cut, drape and displace against it.
 6. **One compiled core.** A single implementation that runs natively and in the browser,
    once a conformance suite exists to make the move safe.

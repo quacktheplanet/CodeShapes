@@ -553,6 +553,8 @@ part ring
 }
 
 ERRORS = {
+    "looks: color with two numbers": "part a\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.1\n    close\n  extrude 0.1\n  color 1, 0.5",
+    "looks: roughness with nothing": "part a\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.1\n    close\n  extrude 0.1\n  roughness",
     "finishing: displace with no amount": "part a\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.1\n    close\n  extrude 0.1\n  displace",
     "finishing: distance to a part that isn't above": "part a\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.1\n    close\n  extrude 0.1\n  displace distance(b)",
     "lofts: a surface def that isn't a 3D point": "def flat(u, v) = (u, v)\npart a\n  surface flat",
@@ -734,6 +736,8 @@ part block intersect
 
 with open(os.path.join(ROOT, "examples", "column.shape"), encoding="utf-8") as _fh:
     CSG_SOURCES["twisted column (a surface with a bore cut)"] = _fh.read()
+with open(os.path.join(ROOT, "examples", "glazed.shape"), encoding="utf-8") as _fh:
+    SOURCES["glazed pot (color, roughness and metal change no geometry)"] = (_fh.read(), [{}, {"drip": 0.2, "height": 0.12}])
 with open(os.path.join(ROOT, "examples", "stone.shape"), encoding="utf-8") as _fh:
     SOURCES["example: stone (displace by distance, relax)"] = (_fh.read(), [{}, {"rough": 0.012, "grain": 60, "soften": 12, "fade": 0.04}])
 

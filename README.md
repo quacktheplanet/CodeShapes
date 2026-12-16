@@ -92,11 +92,13 @@ codeshapes check examples/pot.shape                # measure it and report probl
 
 ![Ten example models: a knob, a pot, a twisted column, a stone on a plinth, a draped cloth, a gear, a vase, a flanged fitting, an electronics housing and a dish](docs/images/examples.jpg)
 
-The ten models above are in [`examples/`](examples/). Each is 15 to 35 lines.
+The ten models above are in [`examples/`](examples/), with one more, `glazed.shape`, shown further
+down. Each is 15 to 40 lines.
 
 | file | what it shows |
 |---|---|
 | `pot.shape` | a profile, `revolve`, and a part that cuts another |
+| `glazed.shape` | `color`, `roughness` and `metal` as maths: a glaze that runs down by `noise` |
 | `knob.shape` | chamfers and rounds, grip flutes cut with `array` |
 | `gear.shape` | teeth drawn by a `repeat` loop and a `def` |
 | `vase.shape` | a `spline` through points, hollowed out |
@@ -107,7 +109,7 @@ The ten models above are in [`examples/`](examples/). Each is 15 to 35 lines.
 | `stone.shape` | `displace` by noise, fading by `distance` to another part, then `relax` |
 | `cloth.shape` | `drape`: a sheet laid over a ball |
 
-`python tools/build_playground.py` puts all ten on one page.
+`python tools/build_playground.py` puts them all on one page.
 
 Edges can be rounded or cut afterwards with `bevel`, picked by direction, by part, or by where
 one part cut another:
@@ -142,6 +144,15 @@ the vertices.
 
 *From left: the light mesh alone (1,860 triangles); with its baked normal map; with one level
 of refinement kept (7,580 triangles); the full geometry (121,100 triangles).*
+
+**Materials are code as well.** `color`, `roughness` and `metal` are maths like everything else.
+Use `x`, `y` and `z` in them and the look changes across the surface; the export paints it
+into textures for you.
+
+![A pot with a blue glaze running down over bare clay, on a brass stand](docs/images/materials-from-code.jpg)
+
+*`examples/glazed.shape`, exported with `codeshapes build` and opened in Blender. The glaze's
+edge, its gloss and the brass stand are all written in the shape file.*
 
 **So does ambient occlusion.** `--occlusion` bakes the soft shading of corners, holes and the
 places where parts meet.
@@ -198,8 +209,8 @@ What it does not do yet:
   `vertical`, `horizontal`, `top`, `bottom`, `convex`, `concave`, `cut`, `join` or a part's
   name. Picking by `cap` or by an `as` name isn't built yet, and the live page still leaves
   bevels off. `round` and `chamfer` in profiles are built everywhere.
-- **No colour or roughness maps.** Normal and occlusion maps can be baked, but parts get one
-  plain colour each.
+- **The live page shows plain colours only.** It doesn't draw looks that change from place to
+  place, or roughness and metal; export a `.glb` to see those.
 - **Baking occlusion is slow**: about half a minute for a 256-texel map.
 - **No animation.** A shape depends on its sliders, not on time.
 

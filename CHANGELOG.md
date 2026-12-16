@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0 (December 2026)
+
+- **Materials as code.** Three new part commands: `color r, g, b`, `roughness x` and `metal x`.
+  Each number is maths. Plain numbers become the part's glTF material. Maths that uses `x`, `y`
+  or `z` changes from place to place, and `codeshapes build -o x.glb` paints it into base-colour
+  and metal-roughness textures in the shape's UV layout (`export.bake_look`; `--paint SIZE` sets
+  the size).
+- The browser build accepts the new commands (they change no geometry). A single-shape page
+  starts with the colours the shape asks for.
+- A new example, `glazed.shape`.
+
 ## 0.6.0 (December 2026)
 
 - **Bevels are built by the package.** `bevel` on a part and under `finish` is applied when a

@@ -4,6 +4,7 @@
 """
 import json
 import os
+import re
 import struct
 import sys
 import tempfile
@@ -328,7 +329,86 @@ def test_occlusion():
               "the command line bakes occlusion into a .glb, and refuses for other formats")
 
 
+LOOKS = """param warm 0.8 0 1
+part block
+  profile
+    move 0, 0
+    line 0.1, 0
+    line 0.1, 0.1
+    line 0, 0.1
+    close
+  extrude 0.02
+  color warm, 0.25, 0.1
+  roughness 0.7
+  metal 1
+part knob
+  profile
+    move 0.03, 0.03
+    line 0.07, 0.03
+    line 0.07, 0.07
+    line 0.03, 0.07
+    close
+  extrude 0.03
+  translate z 0.02
+"""
+
+
+def test_looks():
+    shape = parse(LOOKS)
+    part = shape.build_parts({"warm": 0.4})[0]
+    check(part.look["color"] == ["warm", "0.25", "0.1"] and part.look["roughness"] == "0.7" and part.look["scope"]["warm"] == 0.4,
+          "color, roughness and metal are kept on the part as written, with the slider values to work them out")
+    mesh = export.build(shape)
+    check(export.look_varies(mesh) == (False, False) and export.bake_look(mesh, 64) == (None, None),
+          "plain numbers need no texture")
+    doc, _prims = load(export.gltf_bytes(mesh))
+    block, knob = (m["pbrMetallicRoughness"] for m in doc["materials"])
+    check(np.allclose(block["baseColorFactor"], [0.8, 0.25, 0.1, 1]) and block["roughnessFactor"] == 0.7 and block["metallicFactor"] == 1.0
+          and np.allclose(knob["baseColorFactor"][:3], export.DEFAULT_COLOR) and knob["metallicFactor"] == 0.0 and "images" not in doc,
+          "they become the part's glTF material; a part that doesn't say keeps the defaults")
+    doc, _prims = load(export.gltf_bytes(mesh, colors={"block": (0, 0, 1)}))
+    check(doc["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"][:3] == [0.0, 0.0, 1.0], "a colour given to the exporter wins")
+    painted = parse(LOOKS.replace("color warm, 0.25, 0.1", "color x * 10, 0.5, 0").replace("roughness 0.7", "roughness y * 10"))
+    mesh = export.build(painted)
+    check(export.look_varies(mesh) == (True, True), "maths that uses x, y or z changes from place to place")
+    size = 128
+    tint, wear = export.bake_look(mesh, size)
+    points, uvs, tris, owner, _info = mesh.atlas()
+    worst_tint = worst_wear = 0.0
+    seen = 0
+    for t, who in zip(tris, owner):
+        p, uv = points[t].mean(axis=0), uvs[t].mean(axis=0)
+        row, col = min(int((1 - uv[1]) * size), size - 1), min(int(uv[0] * size), size - 1)
+        if who != 0 or abs(p[2] - 0.02) > 1e-6:
+            continue                                  # the block's top face: x and y are known there
+        linear = (tint[row, col, 0] / 255.0) ** 2.2
+        worst_tint = max(worst_tint, abs(linear - min(max(p[0] * 10, 0), 1)))
+        worst_wear = max(worst_wear, abs(wear[row, col, 1] / 255.0 - min(max(p[1] * 10, 0), 1)))
+        seen += 1
+    check(seen >= 2 and worst_tint < 0.06 and worst_wear < 0.05 and int(wear[..., 2].min()) == 0 and int(wear[..., 2].max()) == 255,
+          f"the textures hold the maths: red follows x and roughness follows y on the block's top ({seen} places), "
+          "metal is 1 on the block and 0 on the knob")
+    doc, _prims = load(export.gltf_bytes(mesh, color_map=tint, metal_rough_map=wear))
+    surface = doc["materials"][0]["pbrMetallicRoughness"]
+    check([i["name"] for i in doc["images"]] == ["color", "metal and roughness"] and surface["baseColorTexture"] == {"index": 0}
+          and surface["metallicRoughnessTexture"] == {"index": 1} and surface["baseColorFactor"] == [1.0, 1.0, 1.0, 1.0],
+          "and the .glb's materials use them, untinted")
+    with tempfile.TemporaryDirectory() as work:
+        out = os.path.join(work, "glazed.glb")
+        check(cli(["build", os.path.join(ROOT, "examples", "glazed.shape"), "-o", out, "--paint", "128"]) == 0,
+              "the command line paints the textures by itself when a shape's looks call for them")
+        with open(out, "rb") as fh:
+            doc, _prims = load(fh.read())
+        check(len(doc["images"]) == 2 and doc["materials"][2]["name"] == "stand", "the glazed pot gets both textures")
+        html = os.path.join(work, "glazed.html")
+        check(cli(["page", os.path.join(ROOT, "examples", "glazed.shape"), "-o", html]) == 0, "and its page is written")
+        with open(html, encoding="utf-8") as fh:
+            data = json.loads(re.search(r'id="shape-data">(.*?)</script>', fh.read(), re.S).group(1).replace("<\\/", "</"))
+        check(np.allclose(data["colors"]["stand"], [0.8, 0.62, 0.3]) and "pot" in data["colors"], "starting with the colours the shape asks for")
+
+
 def main():
+    test_looks()
     test_occlusion()
     test_bake()
     test_uvs_through_booleans()
