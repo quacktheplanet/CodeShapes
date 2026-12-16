@@ -124,7 +124,7 @@ finish
   bevel cut 0.0005 segments 1         # a small chamfer on the rims the holes left
 ```
 
-![Five bevelled models: an L-shaped block, the flanged fitting, the housing, the gear and the stone's plinth](docs/images/bevels.jpg)
+![Five models with every edge bevelled: an L-shaped block, a wedge with sloping sides, the housing, the knob and the flanged fitting](docs/images/bevels.jpg)
 
 ## Export for games and the web
 
