@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.0 (December 2026)
+
+Three additions to the language, each built the same way by the package and the browser build.
+
+- **`relax n keep size`.** Plain `relax` shrinks what it smooths: a 10 cm ball loses 27% of its
+  volume in 20 rounds. With `keep size` each round is a half step in and the same half step
+  back out, so small bumps go and the shape stays put: the same ball changes by 0.04% in 20
+  rounds and 0.2% in 100. It never grows. `stone.shape` now uses it.
+- **`signed_distance(name)`** in `displace` maths: the distance to a part, negative inside it.
+  The inside test adds up the solid angles of the part's faces (a winding number), so thin
+  walls and sharp corners don't fool it. The part has to be closed.
+- **`drape onto table, vase`.** A cloth can lie on several parts at once.
+- **Fixed: `relax` with many rounds could run out of memory.** `detail` sizes the mesh from the
+  shape's size, which it measured after relaxing a coarse draft. Many rounds shrank that draft
+  to almost nothing, and the mesh came out with millions of faces. The size is now measured
+  before any `relax`. Shapes that relax may get slightly different counts than before.
+- For code that reads the language module: `displace_maths` now returns what it needs as
+  `(kind, name)` pairs, `measured()` works them out, and `drape_targets` replaces
+  `drape_target`.
+
 ## 0.8.0 (December 2026)
 
 - **Bevels on the live page.** The browser build now builds `bevel`, on a part and under
