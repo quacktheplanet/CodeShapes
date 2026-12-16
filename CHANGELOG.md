@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.0 (December 2026)
+
+- **One UV layout for the whole shape.** `Mesh.atlas()` scales every surface to its real
+  proportions, all at one scale, and packs them into the UV square without overlap. Nothing is
+  unwrapped: the surfaces are the ones the commands made. Long strips are cut into lengths so
+  the square is well used. It reports how full the square is and how much stretch is left.
+- glTF files use that layout by default. `--uv surface` (or `uv="surface"`) keeps every surface
+  filling the whole square, as before.
+- **Fixed: UVs at a seam.** The last face of a full turn, or of a closed outline, had UVs that
+  ran back across the whole surface to 0. It now runs on to 1. A closed outline's sides also
+  share v by their real lengths, the closing side included.
+
 ## 0.2.0 (December 2026)
 
 - **glTF export.** `codeshapes build shape.shape -o shape.glb`, or `export.write(mesh, "x.glb")`.

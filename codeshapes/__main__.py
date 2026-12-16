@@ -58,8 +58,15 @@ def cmd_build(args):
     shape = parse(source)
     mesh = export.build(shape, slider_values(shape, args.set))
     out = args.output or os.path.splitext(args.file)[0] + ".obj"
-    unit = export.write(mesh, out, args.scale)
+    unit = export.write(mesh, out, args.scale, uv=args.uv)
     print(_mesh_line(mesh))
+    if out.lower().endswith(".glb") and args.uv == "atlas":
+        info = mesh.atlas()[4]
+        print(f"UVs: {info['charts']} charts in one layout, {info['fill'] * 100:.0f}% of the square used, "
+              f"{info['stretch'] * 100:.1f}% stretch")
+        if info["stretch"] > 0.1:
+            print("note: some surfaces are stretched in the UV layout (round or strongly tapered ones are); "
+                  "a texture will look uneven there")
     for severity, message in mesh.notes:
         print(f"{severity}: {message}")
     if shape.finish_options().get("bevel") or any(p.bevels for p in shape.build_parts()):
@@ -107,6 +114,9 @@ def main(argv=None):
     b.add_argument("-o", "--output", help="where to write (.obj, .stl or .glb); default: next to the file, as .obj")
     b.add_argument("--set", action="append", metavar="NAME=VALUE", help="a slider value; repeat for more")
     b.add_argument("--scale", type=float, help="multiply every coordinate (default: 1 for .obj, 1000 for .stl; not for .glb)")
+    b.add_argument("--uv", choices=("atlas", "surface"), default="atlas",
+                   help="for .glb: one UV layout for the whole shape (atlas, the default), or every "
+                        "surface filling the whole UV square (surface)")
     b.set_defaults(run=cmd_build)
 
     p = sub.add_parser("page", help="write a live web page with sliders and an editor")

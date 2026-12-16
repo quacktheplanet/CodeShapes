@@ -14,8 +14,10 @@ in [design.md](design.md).
 - **Booleans** by Manifold, in Python and in the browser, with the same result.
 - **A live page**: one HTML file with sliders, an editor for the source and an OBJ download.
 - **A command line**: `codeshapes build`, `page` and `check`.
-- **Export**: STL for printing, OBJ with quads and n-gons, and glTF with normals, UVs and a
-  material per part. UVs are carried through booleans.
+- **Export**: STL for printing, OBJ with quads and n-gons, and glTF with normals and a
+  material per part.
+- **UVs without unwrapping**: UVs are carried through booleans, and glTF files get one layout
+  for the whole shape, with every surface at the same scale and none overlapping.
 
 ## Next
 
@@ -24,10 +26,11 @@ These are the steps proposed in [design.md](design.md), in order.
 1. **Provenance as data.** Every face, edge and vertex carries which part and command made it
    and where it sits on that command's surface, through every operation including booleans.
    Bevels by name, materials and UVs all read from this one layer.
-2. **UVs by construction and glTF export.** *Partly done:* glTF export with normals, UVs and a
-   colour per part, with UVs carried through booleans. *Still to do:* scale each surface's UVs
-   to its real size, pack the surfaces into one atlas without overlap, measure stretch, and
-   write tangents.
+2. **UVs by construction and glTF export.** *Mostly done:* glTF export with normals and a
+   colour per part; UVs carried through booleans; one layout per shape with each surface scaled
+   to its real size, packed without overlap, and its stretch measured. *Still to do:* relax or
+   split the surfaces that stretch (balls, strongly tapered walls), write tangents, and let a
+   shape state its texture resolution.
 3. **Baking from code.** Normal, height and occlusion maps worked out from the shape's own
    maths, with no high-poly mesh and no cage. `experiments/normal_map_from_code.py` proves the
    idea on one surface.
