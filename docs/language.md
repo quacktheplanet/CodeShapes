@@ -232,8 +232,13 @@ dropped (they would only add rings); `profile keep` keeps them.
 > that a cut leaves across a named edge is not part of it (`cut` picks those).
 >
 > The package cuts a bevel with the boolean engine: a bar is removed along each outside edge,
-> or added along each inside one. Where three bevelled edges meet, the corner is where the
-> three cuts cross, not the small rounded patch Blender makes.
+> or added along each inside one. Bars that follow one another (round a rim, along an edge a
+> boolean has cut into pieces) are one tool with true mitres at the bends. Where three
+> bevelled edges meet square to each other (a box's corner, a pocket's), a corner piece joins
+> them and the corner comes out as a patch of a ball, or cut flat with one segment. Inside
+> corners are filled first, and the outside edges are then found again, so a rim's bevel goes
+> round a filled corner. Where three bevelled edges meet at other angles, the corner is where
+> the three cuts cross, not the patch Blender makes.
 
 `bevel` under `finish` runs after the parts are combined. With no names it rounds every sharp
 edge, as it always has. Names narrow it down (several names must all match):

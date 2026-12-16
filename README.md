@@ -210,8 +210,10 @@ tests, but few people have used it yet, so expect rough edges.
 What it does not do yet:
 
 - **Bevels are new.** `bevel` is built when you export and on the live page, picked by every
-  name the language has. Where three bevelled edges meet, the corner is where the three cuts
-  cross, not a rounded patch.
+  name the language has. Square corners (a box, a pocket) come out round, and a rim's bevel
+  follows it round bends. Where three bevelled edges meet at other angles, the corner is
+  where the three cuts cross, and very small features (a bevel as wide as the detail it meets)
+  can leave a nick.
 - **A closed outline revolved part of the way round is left open** at its two ends, so it
   can't be cut or bevelled. A full turn, or an open outline that starts and ends on the axis,
   is fine.
