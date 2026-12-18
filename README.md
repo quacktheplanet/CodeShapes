@@ -259,3 +259,5 @@ the copyright notice stays with it.
 
 Code Shapes uses [Manifold](https://github.com/elalish/manifold) for booleans, which is under
 the Apache-2.0 licence.
+
+Support this project: [ko-fi.com/madebynodev](https://ko-fi.com/madebynodev)
