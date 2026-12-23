@@ -518,7 +518,7 @@ def test_an_animation_is_one_gltf_file_that_plays_every_frame():
     # a frame from the file is that frame built fresh
     body = prims[0]
     moved = read(body["attributes"]["POSITION"]) + read(body["targets"][9]["POSITION"])
-    fresh = export.build(shape, {"frame": 10}).textured()[0]
+    fresh = export.build(shape, {"frame": 10}).verts
     want = {tuple(r) for r in np.round(np.stack([fresh[:, 0], fresh[:, 2], -fresh[:, 1]], 1).astype(np.float32), 5).tolist()}
     assert {tuple(r) for r in np.round(moved, 5).tolist()} <= want
     with pytest.raises(Exception, match="no `length`"):

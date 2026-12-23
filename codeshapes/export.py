@@ -877,10 +877,11 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=DEFAULT_ROUGHNE
     `bake_normal_map` and `occlusion_map` one from `bake_occlusion`; they are stored in the
     file and used by every material.
 
-    `poses` makes the file move: the points of the same mesh at later moments (each the shape
-    of `mesh.textured()[0]`, so `uv` has to be "surface"), stored as morph targets, with one
-    animation that goes through them at `pose_times` (seconds; the first is the mesh as given,
-    and one time more than there are poses brings it back to the start, for a loop).
+    `poses` makes the file move: the vertices of the same mesh at later moments (each the
+    shape of `mesh.verts`), stored as morph targets, with one animation that goes through them
+    at `pose_times` (seconds; the first is the mesh as given, and one time more than there are
+    poses brings it back to the start, for a loop). A moving file has no UVs: its faces are
+    cut into triangles once, at the first moment, so every moment shares them.
     `animation()` builds all of that from a shape."""
     if uv not in ("atlas", "surface"):
         raise ExprError(f"uv is 'atlas' or 'surface', not {uv!r}")
@@ -890,11 +891,19 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=DEFAULT_ROUGHNE
     slot = {name: k for k, (name, _image) in enumerate(pictures)}
     if pictures and uv != "atlas":
         raise ExprError("baked maps are drawn in the atlas layout: leave uv as 'atlas'")
-    points, uvs, tris, owner = mesh.atlas()[:4] if uv == "atlas" else mesh.textured()
-    normals = smooth_normals(points, tris)
     poses = [np.asarray(p, np.float64) for p in (poses or [])]
-    if poses and (uv != "surface" or any(p.shape != points.shape for p in poses)):
-        raise ExprError("poses are other moments of the same mesh, point for point, in the 'surface' UV layout")
+    if poses:
+        if pictures or any(p.shape != mesh.verts.shape for p in poses):
+            raise ExprError("poses are other moments of the same mesh, vertex for vertex, and take no baked maps")
+        points, uvs, tris, owner = mesh.verts, None, [], []
+        for poly, who in zip(mesh.polys, mesh.part_of_poly):
+            cut = solids.triangulate(points, list(poly))
+            tris.extend(cut)
+            owner += [who] * len(cut)
+        tris, owner = np.asarray(tris, np.int64).reshape(-1, 3), np.asarray(owner, np.int64)
+    else:
+        points, uvs, tris, owner = mesh.atlas()[:4] if uv == "atlas" else mesh.textured()
+    normals = smooth_normals(points, tris)
     pose_normals = [smooth_normals(p, tris) for p in poses]
     tangent = tangents(points, uvs, tris, normals) if normal_map is not None else None
     y_up = lambda a: np.stack([a[..., 0], a[..., 2], -a[..., 1]], axis=-1)
@@ -944,14 +953,15 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=DEFAULT_ROUGHNE
             materials[-1]["normalTexture"] = {"index": slot["normal"]}
         if "occlusion" in slot:
             materials[-1]["occlusionTexture"] = {"index": slot["occlusion"]}
-        texcoord = uvs[source].copy()
-        texcoord[:, 1] = 1.0 - texcoord[:, 1]                           # glTF's V runs down the image
         primitives.append({"attributes": {
             "POSITION": add(y_up(points[source]).astype(np.float32), "VEC3", 34962, bounds=True),
-            "NORMAL": add(y_up(n.reshape(-1, 3)[first]).astype(np.float32), "VEC3", 34962),
-            "TEXCOORD_0": add(texcoord.astype(np.float32), "VEC2", 34962)},
+            "NORMAL": add(y_up(n.reshape(-1, 3)[first]).astype(np.float32), "VEC3", 34962)},
             "indices": add(index.reshape(-1).astype(np.uint32), "SCALAR", 34963),
             "material": len(materials) - 1})
+        if uvs is not None:
+            texcoord = uvs[source].copy()
+            texcoord[:, 1] = 1.0 - texcoord[:, 1]                       # glTF's V runs down the image
+            primitives[-1]["attributes"]["TEXCOORD_0"] = add(texcoord.astype(np.float32), "VEC2", 34962)
         if poses:
             primitives[-1]["targets"] = [
                 {"POSITION": add(y_up(pose[source] - points[source]).astype(np.float32), "VEC3", 34962, bounds=True),
@@ -1022,18 +1032,17 @@ def animation(shape, values=None, frames=None, colors=None):
     values = {k: v for k, v in (values or {}).items() if k not in ("time", "frame")}
     first, last, fps, loops = frames_of(shape, values, frames)
     base = build(shape, {**values, "frame": first})
-    points, _uvs, tris, _owner = base.textured()
     poses = []
     for f in range(first + 1, last + 1):
         mesh = build(shape, {**values, "frame": f})
-        moved, _u, t, _o = mesh.textured()
-        if moved.shape != points.shape or not np.array_equal(t, tris):
+        moved = mesh.verts
+        if moved.shape != base.verts.shape or mesh.polys != base.polys:
             raise ExprError(f"at frame {f} the mesh has different faces from frame {first} (a cut lands differently "
                             "as the shape moves), so it can't be one moving mesh: write a file for each frame "
                             "instead, with # in the name (`-o wave_###.obj`)")
         poses.append(moved)
     when = [k / fps for k in range(len(poses) + 1 + (1 if loops and poses else 0))]
-    return gltf_bytes(base, colors, uv="surface", poses=poses, pose_times=when), len(poses) + 1, fps
+    return gltf_bytes(base, colors, poses=poses, pose_times=when), len(poses) + 1, fps
 
 
 def write(mesh, path, scale=None, colors=None, uv="atlas", normal_map=None, occlusion_map=None,
