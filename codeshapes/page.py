@@ -156,6 +156,12 @@ details.src textarea:focus-visible { outline: 2px solid var(--accent); outline-o
 .pick select { width: 100%; font: inherit; font-size: 16px; font-weight: 600; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
 .pick select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .pick[hidden] { display: none; }
+.clock { display: flex; align-items: center; gap: 10px; }
+.clock[hidden] { display: none; }
+.clock button { flex: none; width: 34px; height: 30px; font: inherit; font-size: 13px; color: var(--accent); background: none; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.clock button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.clock output { flex: none; min-width: 58px; text-align: right; font-family: var(--mono); font-size: 14px; font-variant-numeric: tabular-nums; color: var(--accent); }
+.ctl.keyed label::after { content: " · keyed"; color: var(--muted); font-weight: 500; letter-spacing: 0; text-transform: none; }
 #status { max-width: min(560px, calc(100% - 32px)); }
 </style>
 <div id="stage"></div>
@@ -165,6 +171,7 @@ details.src textarea:focus-visible { outline: 2px solid var(--accent); outline-o
     <p class="sub" id="subtitle"></p>
   </div>
   <label class="pick" id="pick" hidden><select id="example" aria-label="Example model"></select></label>
+  <div class="clock" id="clock" hidden><button type="button" id="play" aria-label="Pause">❚❚</button><input type="range" id="scrub" min="0" max="1" step="0.001" value="0" aria-label="Time"><output id="now" for="scrub">0.00 s</output></div>
   <div class="controls" id="controls"></div>
   <div class="notes" id="notes"></div>
   <details class="src" id="src"><summary>Edit the model</summary><textarea id="source" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="The model's source"></textarea><div class="err" id="err" role="alert"></div></details>
@@ -269,6 +276,29 @@ function geometry(solid) {
 const values = {};
 data.params.forEach((p) => { values[p.name] = p.default; });
 let framed = false, pending = false, homeView = null, last = null, fitV = 1, fitH = 1, engineFailed = false;
+// time: a clock the page keeps, shown when something in the shape moves or it has particles
+const clock = { t: 0, playing: true, shown: false, moving: false, length: null, mode: "loop", keyed: new Set(), last: 0 };
+const clockEl = document.getElementById("clock"), playBtn = document.getElementById("play"), scrub = document.getElementById("scrub"), nowOut = document.getElementById("now");
+// what the shape is built with: the sliders (not the ones the animation has keys for) and the time
+const fixed = () => { const out = {}; for (const k of Object.keys(values)) if (!clock.keyed.has(k)) out[k] = values[k]; return out; };
+const at = () => Object.assign(fixed(), { time: clock.t });
+function setPlaying(on) { clock.playing = on; playBtn.textContent = on ? "❚❚" : "▶"; playBtn.setAttribute("aria-label", on ? "Pause" : "Play"); }
+function showTime() { scrub.value = clock.t; nowOut.textContent = clock.t.toFixed(2) + " s"; }
+function setupClock() {
+  let c;
+  try { c = shape.clock(fixed()); } catch (e) { return; }
+  clock.length = c.length; clock.mode = c.mode;
+  clock.keyed = new Set(shape.animation ? shape.animation.keys.map((k) => k[0]) : []);
+  clock.moving = shape.moving().length > 0;
+  clock.shown = clock.moving || shape.particles.length > 0;
+  clockEl.hidden = !clock.shown;
+  const span = c.length || 10;
+  scrub.max = span; scrub.step = span / 1000;
+  if (!clock.shown || (c.length && clock.t > c.length)) clock.t = 0;
+  showTime();
+}
+playBtn.addEventListener("click", () => { if (!clock.playing && clock.length && clock.mode === "once" && clock.t >= clock.length) clock.t = 0; setPlaying(!clock.playing); });
+scrub.addEventListener("input", () => { clock.t = Number(scrub.value); setPlaying(false); showTime(); if (clock.moving) build(); });
 function home(centre, radius) {
   // far enough back that the whole model fits the part of the screen the panel leaves free
   if (centre) homeView = { target: centre.clone(), radius };
@@ -298,8 +328,8 @@ function build() {
   const t0 = performance.now();
   let parts, cut = null;
   try {
-    parts = shape.buildParts(values);
-    const bevels = shape.finishBevels(values);
+    parts = shape.buildParts(at());
+    const bevels = shape.finishBevels(at());
     if (bevels.length || parts.some((p) => !p.solid.empty && (p.mode !== "add" || (p.bevel && p.bevel.length)))) {
       if (engineFailed) parts = parts.filter((p) => p.mode === "add");   // show what we can
       else if (!wasm) { loadEngine(); return; }  // builds again as soon as the engine is in
@@ -307,8 +337,12 @@ function build() {
     }
   } catch (e) { showError(e.message); return; }
   errBox.textContent = "";
+  try { syncParticles(parts); } catch (e) { showError(e.message); return; }
   last = { parts, cut };
-  holder.children.forEach((m) => m.geometry.dispose());
+  // a part that is the same solid as last time keeps its mesh: only what moved is made again
+  const had = new Map();
+  if (!cut) for (const m of holder.children) if (m.userData.solid) had.set(m.userData.solid, m);
+  holder.children.forEach((m) => { if (cut || !parts.some((p) => p.solid === m.userData.solid)) m.geometry.dispose(); });
   holder.clear();
   let faces = 0;
   if (cut) {
@@ -328,8 +362,9 @@ function build() {
     faces = cut.tris.length / 3;
   } else {
     for (const part of parts) {
-      const mesh = new THREE.Mesh(geometry(part.solid), material(part.name));
-      mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = part.name;
+      const mesh = had.get(part.solid) || new THREE.Mesh(geometry(part.solid), material(part.name));
+      mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = part.name; mesh.userData.solid = part.solid;
+      mesh.visible = !hiddenParts.has(part.name);          // a part only there to be drawn at each particle
       holder.add(mesh);
       faces += part.solid.faceCount;
     }
@@ -345,7 +380,8 @@ function build() {
     if (!framed) { home(centre, radius); framed = true; }
   }
   const ms = performance.now() - t0;
-  window.shapeStats = { faces, ms, parts: parts.length, size: box.isEmpty() ? null : box.getSize(new THREE.Vector3()).toArray(),
+  if (clock.moving && clock.playing && window.shapeStats && !window.shapeStats.error) { window.shapeStats.ms = ms; window.shapeStats.time = clock.t; status.textContent = status.textContent.replace(/built in [\d.]+ ms/, "built in " + ms.toFixed(1) + " ms"); return; }
+  window.shapeStats = { time: clock.t, moving: shape.moving(), particles: [...systems.keys()], faces, ms, parts: parts.length, size: box.isEmpty() ? null : box.getSize(new THREE.Vector3()).toArray(),
                         genus: cut ? cut.genus : null, volume: cut ? cut.volume : null, warnings: cut ? cut.notes.map((n) => n[1]) : [] };
   status.hidden = false;
   status.textContent = faces.toLocaleString() + (cut ? " triangles · genus " + cut.genus : " faces") +
@@ -373,10 +409,12 @@ params.forEach((p, i) => {
   const show = () => { out.textContent = (+values[p.name]).toFixed(digits); };
   input.addEventListener("input", () => { values[p.name] = Number(input.value); show(); request(); });
   show();
-  inputs.push([input, p, show]);
+  if (clock.keyed.has(p.name)) { input.disabled = true; wrap.classList.add("keyed"); }
+  inputs.push([input, p, show, out, digits]);
   controlsEl.appendChild(wrap);
 });
 }
+setupClock();
 sliders(data.params);
 
 // edit the model: parsed as you type; sliders follow the params, keeping values you've set
@@ -390,6 +428,7 @@ function useSource(text, fresh) {
   });
   for (const k of Object.keys(values)) delete values[k];
   params.forEach((p) => { values[p.name] = p.value; });
+  setupClock();
   sliders(params.map((p) => ({ ...p, default: p.value, home: p.default })));
   if (fresh) framed = false;
   request();
@@ -453,6 +492,7 @@ document.getElementById("obj").addEventListener("click", () => {
 });
 document.getElementById("reset").addEventListener("click", () => {
   inputs.forEach(([input, p, show]) => { const d = p.home !== undefined ? p.home : p.default; input.value = d; values[p.name] = d; show(); });
+  clock.t = 0; showTime();
   build(); home();
 });
 
@@ -468,9 +508,223 @@ function resize() {
 }
 window.addEventListener("resize", resize);
 if (window.ResizeObserver) new ResizeObserver(resize).observe(panel);
+
+// ---- particles: the shape's `particles` blocks, stepped and drawn on the graphics card -----
+// CodeShapes.particleProgram writes each block as GLSL. Where a particle is and how fast it is
+// going live in two float textures; one draw of a square steps every particle at once. Blocks
+// whose motion is plain maths of age have no textures at all: the vertex shader places them.
+const systems = new Map(), hiddenParts = new Set(), sparks = new THREE.Group();
+scene.add(sparks);
+const quadScene = new THREE.Scene(), quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
+quad.frustumCulled = false; quadScene.add(quad);
+const QUAD_VS = "#version 300 es\nin vec3 position;\nvoid main() { gl_Position = vec4(position.xy, 0.0, 1.0); }\n";
+const OUT_CHUNK = THREE.ShaderChunk.colorspace_fragment ? "colorspace_fragment" : "encodings_fragment";
+const POINT_VS = `
+uniform float uPx;
+varying vec4 vTint;
+void main() {
+  csParticle(gl_VertexID);
+  vec4 mv = modelViewMatrix * vec4(cs_at.x, cs_at.z, -cs_at.y, 1.0);
+  float px = cs_size * uPx / max(-mv.z, 1e-6);
+  gl_Position = cs_show && cs_size > 0.0 ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);
+  gl_PointSize = max(px, 1.0);
+  vTint = vec4(cs_tint, cs_alpha * min(px, 1.0));
+}`;
+const POINT_FS = `
+uniform float uGlow;
+varying vec4 vTint;
+void main() {
+  float r = length(gl_PointCoord - 0.5) * 2.0;
+  if (r > 1.0) discard;
+  gl_FragColor = vec4(vTint.rgb, vTint.a * (uGlow > 0.5 ? 1.0 - r * r : smoothstep(1.0, 0.8, r)));
+  #include <tonemapping_fragment>
+  #include <${OUT_CHUNK}>
+}`;
+const INSTANCE_FN = `
+varying vec3 csTint;
+mat3 cs_turn; float cs_scale; vec3 cs_place;
+void csInstance() {
+  csParticle(gl_InstanceID);
+  cs_scale = cs_show ? cs_size : 0.0;
+  cs_place = vec3(cs_at.x, cs_at.z, -cs_at.y);
+  vec3 d = vec3(cs_going.x, cs_going.z, -cs_going.y);
+  float fast = length(d);
+  cs_turn = mat3(1.0);
+  if (fast > 1e-6) {
+    d /= fast;                               // the part's own up, along the way it is going
+    if (d.y < 0.999) { vec3 X = normalize(cross(abs(d.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), d)); cs_turn = mat3(X, d, cross(X, d)); }
+  }
+  csTint = cs_tint;
+}`;
+function stateTarget(w, h) {
+  const opts = { type: THREE.FloatType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false, stencilBuffer: false };
+  const t = THREE.WebGLMultipleRenderTargets ? new THREE.WebGLMultipleRenderTargets(w, h, 2, opts) : new THREE.WebGLRenderTarget(w, h, Object.assign({ count: 2 }, opts));
+  t.maps = Array.isArray(t.texture) ? t.texture : t.textures;
+  return t;
+}
+function dropSystem(sys) {
+  sparks.remove(sys.object);
+  sys.object.geometry.dispose(); sys.object.material.dispose();
+  for (const t of [sys.a, sys.b, sys.probeTarget]) if (t) t.dispose();
+  for (const t of [sys.emitP, sys.emitN, sys.gridTex]) if (t) t.dispose();
+  if (sys.stepMat) sys.stepMat.dispose();
+}
+function syncParticles(parts) {
+  hiddenParts.clear();
+  if (!shape.particles.length) { for (const sys of systems.values()) dropSystem(sys); systems.clear(); return; }
+  if (!renderer.capabilities.isWebGL2) throw new Error("particles need WebGL 2, which this browser doesn't have");
+  const names = shape.particles.map((b) => b[0]), by = new Map(parts.map((p) => [p.name, p.solid]));
+  for (const [name, sys] of systems) if (!names.includes(name)) { dropSystem(sys); systems.delete(name); }
+  for (const name of names) {
+    const pr = CodeShapes.particleProgram(shape, name, fixed());
+    const made = [pr.step, pr.draw, pr.count, pr.glow, pr.shape].join("\n"), set = JSON.stringify(pr.fixed);
+    let sys = systems.get(name);
+    if (!sys || sys.made !== made) {
+      if (sys) dropSystem(sys);
+      const u = { uWhen: { value: 0 }, uStart: { value: pr.start }, uLap: { value: 0 }, tEmitP: { value: null }, tEmitN: { value: null }, uEmitCount: { value: pr.emitCount },
+        tPos: { value: null }, tVel: { value: null }, uRow: { value: pr.row }, uDt: { value: pr.dt }, uReset: { value: 0 }, tGrid: { value: null },
+        uGridLow: { value: new THREE.Vector3() }, uGridCell: { value: new THREE.Vector3(1, 1, 1) }, uAhead: { value: 0 }, uPx: { value: 1 }, uGlow: { value: pr.glow ? 1 : 0 }, uProbeRow: { value: pr.row } };
+      for (const n of pr.uniforms) u["s_" + n] = { value: 0 };
+      sys = { name, made, u, done: 0, fresh: true };
+      if (!pr.pure) {
+        sys.a = stateTarget(pr.row, pr.row); sys.b = stateTarget(pr.row, pr.row);
+        sys.stepMat = new THREE.RawShaderMaterial({ vertexShader: QUAD_VS, fragmentShader: pr.step, uniforms: u });
+      }
+      if (pr.shape) {
+        const mat = new THREE.MeshStandardMaterial({ color: lin(data.colors[pr.shape] || data.color), roughness: data.roughness, metalness: data.metalness, side: THREE.DoubleSide });
+        mat.onBeforeCompile = (shader) => {
+          Object.assign(shader.uniforms, u);
+          shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\n" + pr.draw + INSTANCE_FN)
+            .replace("#include <beginnormal_vertex>", "#include <beginnormal_vertex>\ncsInstance();\nobjectNormal = cs_turn * objectNormal;")
+            .replace("#include <begin_vertex>", "#include <begin_vertex>\ntransformed = cs_turn * (transformed * cs_scale) + cs_place;");
+          shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec3 csTint;")
+            .replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor.rgb *= csTint;");
+        };
+        mat.customProgramCacheKey = () => made;
+        sys.object = new THREE.InstancedMesh(new THREE.BufferGeometry(), mat, Math.max(pr.count, 1));
+        const same = new THREE.Matrix4();
+        for (let k = 0; k < Math.max(pr.count, 1); k++) sys.object.setMatrixAt(k, same);
+        sys.object.count = pr.count; sys.object.receiveShadow = true;
+      } else {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * Math.max(pr.count, 1)), 3));
+        g.setDrawRange(0, pr.count);
+        sys.object = new THREE.Points(g, new THREE.ShaderMaterial({ uniforms: u, vertexShader: pr.draw + POINT_VS, fragmentShader: POINT_FS,
+          transparent: true, depthWrite: !pr.glow, blending: pr.glow ? THREE.AdditiveBlending : THREE.NormalBlending }));
+      }
+      sys.object.frustumCulled = false; sys.object.name = "particles " + name;
+      sparks.add(sys.object);
+      systems.set(name, sys);
+    }
+    if (sys.set !== set) { sys.set = set; sys.fresh = true; }          // a slider moved: run them in again
+    sys.program = pr;
+    sys.u.uStart.value = pr.start; sys.u.uDt.value = pr.dt;
+    // where they are born, and what they bounce off: laid out again only when that part changed
+    const from = pr.source.map((n) => by.get(n));
+    if (!sys.from || from.length !== sys.from.length || from.some((f, k) => f !== sys.from[k]) || sys.emitCount !== pr.emitCount) {
+      const table = CodeShapes.emitTable(pr, parts);
+      for (const t of [sys.emitP, sys.emitN]) if (t) t.dispose();
+      const tex = (d) => { const t = new THREE.DataTexture(d, table.width, table.height, THREE.RGBAFormat, THREE.FloatType); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true; return t; };
+      sys.emitP = tex(table.points); sys.emitN = tex(table.normals);
+      sys.u.tEmitP.value = sys.emitP; sys.u.tEmitN.value = sys.emitN; sys.u.uEmitCount.value = pr.emitCount;
+      if (sys.from && !pr.sourceMoves) sys.fresh = true;
+      sys.from = from; sys.emitCount = pr.emitCount;
+    }
+    if (pr.collide && sys.wall !== by.get(pr.collide)) {
+      const grid = CodeShapes.distanceGrid(by.get(pr.collide));
+      if (sys.gridTex) sys.gridTex.dispose();
+      sys.gridTex = new THREE.Data3DTexture(grid.data, grid.across, grid.across, grid.across);
+      sys.gridTex.format = THREE.RGBAFormat; sys.gridTex.type = THREE.FloatType; sys.gridTex.minFilter = sys.gridTex.magFilter = THREE.NearestFilter;
+      sys.gridTex.unpackAlignment = 1; sys.gridTex.needsUpdate = true;
+      sys.u.tGrid.value = sys.gridTex; sys.u.uGridLow.value.fromArray(grid.low); sys.u.uGridCell.value.fromArray(grid.cell);
+      if (sys.wall && !pr.collideMoves) sys.fresh = true;
+      sys.wall = by.get(pr.collide);
+    }
+    if (pr.shape) {
+      hiddenParts.add(pr.shape);
+      if (sys.drawn !== by.get(pr.shape)) { sys.object.geometry.dispose(); sys.object.geometry = geometry(by.get(pr.shape)); sys.drawn = by.get(pr.shape); }
+    }
+  }
+}
+function setClockUniforms(sys, when) {
+  const c = CodeShapes.particleClock(shape, sys.program, when);
+  sys.u.uWhen.value = c.when; sys.u.uLap.value = c.lap;
+  for (const n of sys.program.uniforms) sys.u["s_" + n].value = c.s[n];
+}
+function stepSystem(sys, reset) {
+  const pr = sys.program;
+  if (!reset) setClockUniforms(sys, pr.start + (sys.done + 1) * pr.dt);
+  sys.u.uReset.value = reset ? 1 : 0;
+  sys.u.tPos.value = sys.a.maps[0]; sys.u.tVel.value = sys.a.maps[1];
+  quad.material = sys.stepMat;
+  renderer.setRenderTarget(sys.b); renderer.render(quadScene, quadCam); renderer.setRenderTarget(null);
+  const was = sys.a; sys.a = sys.b; sys.b = was;
+  sys.u.tPos.value = sys.a.maps[0]; sys.u.tVel.value = sys.a.maps[1];
+  if (!reset) sys.done++;
+}
+const MOST_STEPS = 1500;                     // in one frame; a long run-in is spread over a few
+function runParticles() {
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+  for (const sys of systems.values()) {
+    const pr = sys.program;
+    sys.u.uPx.value = size.y / (2 * Math.tan(camera.fov * Math.PI / 360));
+    if (pr.pure) { setClockUniforms(sys, pr.length ? shape.clock(at()).time : clock.t); continue; }
+    if (sys.fresh) { stepSystem(sys, true); sys.done = 0; sys.fresh = false; }
+    const now = pr.start + sys.done * pr.dt;
+    let want = pr.length ? shape.clock(at()).time : clock.t;
+    if (pr.loop) want += pr.loop * Math.max(0, Math.ceil((now - pr.dt - want) / pr.loop));   // round the loop, never back
+    else if (want < now - pr.dt) { stepSystem(sys, true); sys.done = 0; }
+    const goal = Math.floor((want - pr.start) * pr.rate + 1e-6);
+    for (let k = 0; k < MOST_STEPS && sys.done < goal; k++) stepSystem(sys, false);
+    if (sys.done === 0) setClockUniforms(sys, pr.start);
+    const ahead = want - (pr.start + sys.done * pr.dt);
+    sys.u.uAhead.value = ahead > 0 && ahead < 2 * pr.dt ? ahead : 0;       // drawn a little on from the last step, so motion is smooth
+    sys.behind = goal - sys.done;
+  }
+}
+// for checking against the reference: every particle as drawn, read back from the graphics card
+window.particleProbe = function (name) {
+  const sys = systems.get(name || [...systems.keys()][0]);
+  if (!sys) return null;
+  const pr = sys.program, gl = renderer.getContext(), n = pr.row * pr.row;
+  if (!sys.probeTarget) { sys.probeTarget = stateTarget(pr.row, pr.row); sys.probeMat = new THREE.RawShaderMaterial({ vertexShader: QUAD_VS, fragmentShader: pr.probe, uniforms: sys.u }); }
+  const a = new Float32Array(4 * n), b = new Float32Array(4 * n), was = sys.u.uAhead.value;
+  sys.u.uAhead.value = 0;
+  quad.material = sys.probeMat;
+  renderer.setRenderTarget(sys.probeTarget); renderer.render(quadScene, quadCam);
+  gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.readPixels(0, 0, pr.row, pr.row, gl.RGBA, gl.FLOAT, a);
+  gl.readBuffer(gl.COLOR_ATTACHMENT1); gl.readPixels(0, 0, pr.row, pr.row, gl.RGBA, gl.FLOAT, b);
+  gl.readBuffer(gl.COLOR_ATTACHMENT0);
+  renderer.setRenderTarget(null);
+  sys.u.uAhead.value = was;
+  return { name: sys.name, count: pr.count, pure: pr.pure, done: sys.done, behind: sys.behind || 0, when: sys.u.uWhen.value, where: Array.from(a.subarray(0, 4 * pr.count)), look: Array.from(b.subarray(0, 4 * pr.count)) };
+};
+
+function frame(now) {
+  const dt = Math.min(Math.max((now - clock.last) / 1000, 0), 0.1);
+  clock.last = now;
+  if (clock.shown && clock.playing) {
+    clock.t += dt;
+    if (clock.length && clock.mode === "loop") clock.t %= clock.length;
+    else if (clock.length && clock.t >= clock.length) { clock.t = clock.length; setPlaying(false); }
+    showTime();
+    if (clock.moving) build();
+  }
+  if (clock.keyed.size) {                    // a keyed slider shows where the animation has it
+    let scope = null;
+    try { scope = shape.values(at()); } catch (e) { scope = null; }
+    if (scope) for (const [input, p, , out, digits] of inputs) if (clock.keyed.has(p.name)) { input.value = scope[p.name]; out.textContent = (+scope[p.name]).toFixed(digits); }
+  }
+  try { runParticles(); } catch (e) { showError(e.message); }
+  controls.update(); renderer.render(scene, camera);
+}
+// for checking: put the clock at a time, paused, and draw
+window.shapeTime = function (t) { setPlaying(false); clock.t = t; showTime(); if (clock.moving) build(); frame(performance.now()); return clock.t; };
 resize();
 build();
-renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+clock.last = performance.now();
+renderer.setAnimationLoop(frame);
 })();
 </script>
 """
