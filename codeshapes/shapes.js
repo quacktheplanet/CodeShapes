@@ -1819,7 +1819,11 @@ const CLASSIC = { segments: 48, arc: 12, curve: 24, path: 32 };
 const DRAFT = { segments: 8, arc: 2, curve: 8, path: 8, round: 2, spline: 8, around: 8, along: 4 };
 const SELECTORS = ["all", "sharp", "vertical", "horizontal", "top", "bottom", "convex", "concave", "cap", "cut", "join"];
 const AFTER_BOOLEANS = ["cut", "join"];
-const RESERVED = ["t", "pi", "tau", "e"];
+const TIME_NAMES = ["time", "frame", "loop"];      // seconds, frames, and 0..1 through the animation
+const RESERVED = ["t", "pi", "tau", "e"].concat(TIME_NAMES);
+const DEFAULT_FPS = 24, ANIMATE_WORDS = ["length", "fps", "loop", "once", "key"], EASES = ["linear", "smooth", "in", "out", "hold"];
+const TOP_WORDS = ["param", "let", "def", "detail", "part", "finish", "animate", "particles"];
+const wordsIn = (text) => String(text).match(/[A-Za-z_]\w*/g) || [];
 
 const fail = (line, message) => { throw new ShapeError(`line ${line}: ${message}`); };
 function commas(text) {          // split at commas outside brackets: `atan2(a, b), 0` is two
@@ -2127,13 +2131,75 @@ function buildPath(ops, scope, res = null, share = 0.5) {
 const isCurved = (ops) => ops.some(([w, , , body]) => ["arc", "curve", "follow", "spline"].includes(w) || (w === "repeat" && isCurved(body)));
 
 // every part in order; a part's maths can measure the distance to one built before it
-function buildAll(parts, scope, res) {
-  const others = new Map();
-  return parts.map(([name, mode, ops]) => {
-    const part = Object.assign({ name, mode }, buildPart(name, ops, scope, res, others));
+// `kept` ([what was built last time, what each part needs]): a part none of whose names has
+// changed is handed back as it was (language.py's _build_all)
+function buildAll(parts, scope, res, kept = null) {
+  const others = new Map(), stamps = [];
+  return parts.map(([name, mode, ops], k) => {
+    let part = null;
+    if (kept) {
+      const [names, measured] = kept[1][k];
+      const stamp = names.filter((n) => typeof scope[n] === "number").map((n) => n + "=" + scope[n]).join(";") + "|" + measured.map((j) => stamps[j]).join("|");
+      stamps.push(stamp);
+      const had = kept[0].get(k);
+      if (had && had[0] === stamp) part = had[1];
+      else { part = Object.assign({ name, mode }, buildPart(name, ops, scope, res, others)); kept[0].set(k, [stamp, part]); }
+    } else part = Object.assign({ name, mode }, buildPart(name, ops, scope, res, others));
     others.set(name, part.solid);
     return part;
   });
+}
+// every piece of text in a part's lines, through profiles, paths and repeats
+function textsOf(ops, out = []) {
+  for (const [, rest, , body] of ops) {
+    if (Array.isArray(rest)) textsOf(rest, out); else out.push(String(rest));
+    if (body) textsOf(body, out);
+  }
+  return out;
+}
+// how far along a key's stretch (0 to 1) counts as, for each word a key can end with
+function ease(kind, u) {
+  if (kind === "smooth") return u * u * (3 - 2 * u);
+  if (kind === "in") return u * u;
+  if (kind === "out") return 1 - (1 - u) * (1 - u);
+  if (kind === "hold") return 0;
+  return u;
+}
+function keyed(stops, now, scope) {
+  const when = stops.map(([w]) => number(w, scope, "a key's time")), value = stops.map(([, v]) => number(v, scope, "a key's value"));
+  for (let k = 1; k < when.length; k++) if (!(when[k] > when[k - 1])) throw new ExprError(`a key's times go up: ${fmtG(when[k])} comes after ${fmtG(when[k - 1])}`);
+  if (now <= when[0]) return value[0];
+  if (now >= when[when.length - 1]) return value[value.length - 1];
+  let k = 0;
+  for (let i = 0; i < when.length; i++) if (when[i] <= now) k = i;
+  const u = (now - when[k]) / (when[k + 1] - when[k]);
+  return value[k] + (value[k + 1] - value[k]) * ease(stops[k + 1][2], u);
+}
+const fmtG = (x) => String(+Number(x).toPrecision(6));
+function animateLine(animation, word, rest, line) {
+  const text = rest.trim();
+  if (word === "loop" || word === "once") {
+    if (text) fail(line, `\`${word}\` takes nothing after it`);
+    animation.mode = word;
+  } else if (word === "length" || word === "fps") {
+    if (!text) fail(line, word === "length" ? "length takes seconds: `length 4`" : "fps takes frames a second: `fps 24`");
+    animation[word] = text;
+  } else {
+    const m = /^([A-Za-z_]\w*)\s+(.+)$/.exec(text);
+    if (!m) fail(line, "a key names a slider, then `time: value` pairs: `key height 0: 0.2, 2: 0.5 smooth, 4: 0.2`");
+    const stops = [];
+    for (const piece of commas(m[2])) {
+      const at = piece.indexOf(":");
+      if (at < 0) fail(line, `each key is \`time: value\`, in seconds (got '${piece.trim()}')`);
+      const when = piece.slice(0, at);
+      let value = piece.slice(at + 1);
+      const how = new RegExp("\\s(" + EASES.join("|") + ")\\s*$").exec(value);
+      if (how) value = value.slice(0, how.index);
+      if (!when.trim() || !value.trim()) fail(line, `each key is \`time: value\`, in seconds (got '${piece.trim()}')`);
+      stops.push([when.trim(), value.trim(), how ? how[1] : "linear"]);
+    }
+    animation.keys.push([m[1], stops, line]);
+  }
 }
 function buildPart(name, ops, scope, res = null, others = new Map()) {
   let profiles = [], path = null, solid = null;
@@ -2254,17 +2320,79 @@ function buildPart(name, ops, scope, res = null, others = new Map()) {
 }
 
 class Shape {
-  constructor(params, parts, finish, lets, detail, defs) {
+  constructor(params, parts, finish, lets, detail, defs, animation, particles) {
     this.params = params; this.parts = parts; this.finish = finish; this.lets = lets || []; this.detail = detail || null; this._cache = null;
     this.defs = defs || {};
+    this.animation = animation || null;      // the `animate` block: {length, fps, mode, keys, line}
+    this.particles = particles || [];        // the `particles` blocks: [[name, lines, line]]
+    this._needs = null; this._built = new Map();
   }
+  // `overrides` may also carry `time` in seconds (or `frame`): language.py's Shape.values
   values(overrides) {
+    overrides = overrides || {};
     const scope = {};
     for (const p of this.params) scope[p.name] = p.default;
     if (Object.keys(this.defs).length) scope._defs = this.defs;
-    for (const [k, v] of Object.entries(overrides || {})) if (k in scope) scope[k] = Number(v);
+    for (const [k, v] of Object.entries(overrides)) if (k in scope && !TIME_NAMES.includes(k)) scope[k] = Number(v);
+    this._clock(scope, overrides);
     for (const [name, source, line] of this.lets) scope[name] = wrapLine(line, () => number(source, scope, name));
     return scope;
+  }
+  // {time, frame, loop, length (or null), fps, mode} at these values
+  clock(overrides) {
+    const s = this.values(overrides);
+    return { time: s.time, frame: s.frame, loop: s.loop, length: s._length, fps: s._fps, mode: s._mode };
+  }
+  _clock(scope, overrides) {
+    const told = this.animation || {}, line = told.line || 0;
+    Object.assign(scope, { time: 0, frame: 0, loop: 0 });
+    const fps = wrapLine(line, () => number(told.fps || DEFAULT_FPS, scope, "fps"));
+    const length = told.length ? wrapLine(line, () => number(told.length, scope, "length")) : null;
+    if (!(fps > 0)) fail(line, "fps is how many frames go by in a second: it has to be above 0");
+    if (length !== null && !(length > 0)) fail(line, "length is how many seconds the animation lasts: it has to be above 0");
+    const given = (k) => overrides[k] !== undefined && overrides[k] !== null;
+    const raw = given("time") ? Number(overrides.time) : given("frame") ? Number(overrides.frame) / fps : 0;
+    if (!isFinite(raw)) throw new ShapeError("time has to be a number of seconds");
+    const mode = told.mode || "loop";
+    let now, phase;
+    if (length === null) { now = raw; phase = raw - Math.floor(raw); }
+    else if (mode === "loop") { now = raw - length * Math.floor(raw / length); phase = now / length; }
+    else { now = Math.min(Math.max(raw, 0), length); phase = now / length; }
+    Object.assign(scope, { time: now, frame: now * fps, loop: phase, _length: length, _fps: fps, _mode: mode });
+    for (const [name, stops, keyLine] of told.keys || []) {
+      if (name in overrides) continue;
+      scope[name] = wrapLine(keyLine, () => keyed(stops, now, scope));
+    }
+  }
+  // for each part: [the names its build reads, the earlier parts it measures against]
+  needs() {
+    if (this._needs) return this._needs;
+    const index = new Map(this.parts.map(([name], k) => [name, k]));
+    this._needs = this.parts.map(([, , ops], k) => {
+      const names = this._reach(textsOf(ops).flatMap(wordsIn));
+      return [[...names].sort(), [...names].filter((n) => index.has(n) && index.get(n) < k).map((n) => index.get(n)).sort((a, b) => a - b)];
+    });
+    return this._needs;
+  }
+  _reach(names) {
+    const todo = [...names], seen = new Set();
+    while (todo.length) {
+      const word = todo.pop();
+      if (seen.has(word)) continue;
+      seen.add(word);
+      if (Object.prototype.hasOwnProperty.call(this.defs, word)) todo.push(...wordsIn(this.defs[word].body));
+    }
+    return seen;
+  }
+  // the names of the parts that change with time
+  moving() {
+    const timed = new Set(TIME_NAMES.concat(((this.animation || {}).keys || []).map(([n]) => n)));
+    for (const [name, source] of this.lets) if ([...this._reach(wordsIn(source))].some((n) => timed.has(n))) timed.add(name);
+    const out = [], moved = new Set();
+    this.needs().forEach(([names, measured], k) => {
+      if (names.some((n) => timed.has(n)) || measured.some((j) => moved.has(j))) { moved.add(k); out.push(this.parts[k][0]); }
+    });
+    return out;
   }
   _detail() {
     if (!this.detail) return ["relative", DETAIL_PRESETS.normal];
@@ -2298,13 +2426,11 @@ class Shape {
   }
   buildParts(overrides) {
     const r = this._resolution();
-    const defaults = {};
-    for (const p of this.params) defaults[p.name] = p.default;
-    const same = !overrides || Object.entries(defaults).every(([k, v]) => !(k in overrides) || Math.abs(Number(overrides[k]) - v) < 1e-15);
-    if (same) return r.parts;
-    const scope = this.values(overrides);
+    const scope = this.values(overrides), start = this.values();
+    if (this.params.map((p) => p.name).concat("time").every((k) => Math.abs(scope[k] - start[k]) < 1e-15)) return r.parts;
     const res = r.tolerance === null ? null : new Resolution("use", r.tolerance, r.plan);
-    return buildAll(this.parts, scope, res);
+    // a part is built again only if a name it reads has changed since it was last built
+    return buildAll(this.parts, scope, res, [this._built, this.needs()]);
   }
   build(overrides) { return join(this.buildParts(overrides).map((p) => p.solid)); }
   // the bevels under `finish`, in order (what combine() takes as its third argument)
@@ -2360,6 +2486,8 @@ function outlineOps(word, rest, line) {
 function parse(source) {
   const params = [], parts = [], finish = [], lets = [], seen = new Set(), defs = {};
   let current = null, block = null, inFinish = false, detail = null, repeats = [];
+  let animation = null, section = null;
+  const groups = [];                       // the `particles` blocks
   String(source).split(/\r?\n/).forEach((raw, k) => {
     const line = k + 1, text = raw.split("#")[0].trimEnd();
     if (!text.trim()) return;
@@ -2369,6 +2497,21 @@ function parse(source) {
     while (repeats.length && indent <= repeats[repeats.length - 1][0]) repeats.pop();
     if (repeats.length && !REPEAT_WORDS.includes(word))
       fail(line, `'${word}' can't be repeated: inside a repeat go move, line, arc, curve, follow, spline and more repeats`);
+    if (word === "animate") {
+      if (animation) fail(line, "a shape has one `animate` block");
+      if (rest.trim()) fail(line, "`animate` takes nothing after it: its lines go underneath (length, fps, loop, once, key)");
+      animation = { length: null, fps: null, mode: "loop", keys: [], line };
+      section = "animate"; block = null;
+      return;
+    }
+    if (section !== null) {
+      if (TOP_WORDS.includes(word)) section = null;
+      else if (section === "animate") {
+        if (!ANIMATE_WORDS.includes(word)) fail(line, `under \`animate\` go length, fps, loop, once and key, not '${word}'`);
+        animateLine(animation, word, rest, line);
+        return;
+      }
+    }
     if (word === "finish") { inFinish = true; block = null; return; }
     if (inFinish) {
       if (word === "bevel" || word === "smooth" || word === "normals") {
@@ -2460,7 +2603,9 @@ function parse(source) {
   if (!parts.length) throw new ShapeError("nothing to build: describe a profile and a revolve or extrude");
   const clash = Object.keys(defs).filter((n) => seen.has(n)).sort();
   if (clash.length) fail(defs[clash[0]].line, `'${clash[0]}' is both a def and a param or let`);
-  return new Shape(params, parts, finish, lets, detail, defs);
+  for (const [name, , keyLine] of (animation || {}).keys || [])
+    if (!params.some((p) => p.name === name)) fail(keyLine, `a key moves a slider, and '${name}' isn't one. Sliders: ${params.map((p) => p.name).join(", ") || "none"}`);
+  return new Shape(params, parts, finish, lets, detail, defs, animation, groups);
 }
 
 // ---- booleans, with Manifold (csg.py does the same in Python) ----------------------------
