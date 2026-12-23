@@ -112,6 +112,11 @@ down. Each is 15 to 40 lines.
 | `pebble.shape` | an outline shaped by `noise` |
 | `stone.shape` | `displace` by noise, fading by `distance` to another part, then `relax … keep size` |
 | `cloth.shape` | `drape`: a sheet laid over a ball |
+| `pulse.shape` | time: a vessel that breathes on `loop`, with one slider moved by `key`s |
+| `meadow.shape` | `scatter`: grass spread over a hill, swaying; the hill is built once |
+| `fountain.shape` | `particles`: water that falls back into a bowl it can't pass through |
+| `sparkler.shape` | particles that are plain maths of their age: no stepping, a perfect loop |
+| `confetti.shape` | a `burst`, with a small part drawn at every particle |
 
 `python tools/build_playground.py` puts them all on one page.
 

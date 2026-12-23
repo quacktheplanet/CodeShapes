@@ -15,6 +15,10 @@ relax, drape). Sliders are part of the text, so one file is a whole family of mo
     from codeshapes import page
     page.shape_page("knob.html", source)              # a live page with sliders
 
+    mesh = export.build(shape, {"time": 1.5})         # a shape that uses `time`, at one moment
+    from codeshapes import particles
+    state = particles.simulate(shape, values={"time": 1.5})   # a `particles` block, as arrays
+
 The mesh is constructed, not sampled: edges land where the maths puts them, corners stay
 sharp, and faces follow the form. Nothing here can run code: the language is a fixed set of
 words, and numbers go through a small expression evaluator, so a shape from anywhere is safe
@@ -27,7 +31,7 @@ from .language import KEYWORDS, SELECTORS, TEMPLATE, Part, Shape, ShapeError, pa
 from .solids import (MAX_FACES, Path, Profile, Solid, array, extrude, join, loft, mirror, place,
                      revolve, shell, sweep, transform)
 
-__version__ = "0.13.0"
+__version__ = "0.14.0"
 
 __all__ = ["parse", "Shape", "Part", "ShapeError", "ExprError", "evaluate", "TEMPLATE",
            "KEYWORDS", "SELECTORS", "split_args", "Profile", "Path", "Solid", "revolve", "extrude",

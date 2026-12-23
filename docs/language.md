@@ -36,14 +36,17 @@ slider's label.
 | `revolve` `extrude` `sweep` `loft` | turn the profile(s) into a solid; `extrude depth round r` also rounds both end outlines |
 | `translate` `rotate` `scale` `array` | place and repeat it: `translate 0, 0, 1` or just `translate z 1`, `rotate x 90`, `scale 2` (even) or `scale z 2` |
 | `at (x, y, z), (x, y, z) …` | a copy at each position (bolt holes, feet, vents) |
+| `scatter n on part` | a copy at each of n places spread over other parts (studs, grass, pebbles: see below) |
 | `mirror x` / `mirror x y` | add the mirror image across those axes |
 | `bevel [names…] width [segments n] [angle a]` | round edges: all sharp ones, or only those the names pick |
 | `color r, g, b` / `roughness x` / `metal x` | how the part looks; each number is maths, and may use `x`, `y`, `z` (see below) |
 | `finish` | a last block: `bevel` (as many as you like), `smooth`, `normals weighted\|smooth` |
+| `animate` | a block: `length`, `fps`, `loop` or `once`, and `key` lines that move sliders over time |
+| `particles name` | a block: points born on a part that move by maths (see below) |
 
 Functions: `sin cos tan asin acos atan atan2 sqrt abs sign floor ceil round exp log pow min max mod
-hypot clamp mix smoothstep radians degrees fract step noise voronoi`, plus `pi`, `tau`, `e`, and `t`
-inside a `curve`.
+hypot clamp mix smoothstep radians degrees fract step noise voronoi`, plus `pi`, `tau`, `e`, `t`
+inside a `curve`, and the clock: `time` (seconds), `frame` and `loop` (see *Time*).
 
 `noise(x[, y[, z]])` is smooth value noise in 0..1 and `voronoi(x[, y[, z]])` the distance to the
 nearest cell point; both are defined exactly (one integer hash, no library calls), so a `curve` with
@@ -144,6 +147,149 @@ part column
   `along` by hand when a slider (a twist, say) can bend it much more than the default does.
 - Pass more than u and v by writing the call out: `surface hull(0.3, u, v)`.
 - A surface is a part like any other: transforms, arrays, booleans and bevels all apply.
+
+## Time: shapes that move
+
+Three names are always there for the maths to use: `time` in seconds, `frame` (time times the
+frames a second), and `loop`, which runs from 0 to 1 over the animation. A shape that uses
+them is a different shape at every moment:
+
+```
+param height 0.22 0.1 0.4
+def r(u, v) = 0.05 * (1 + 0.2 * sin(v * tau * 2 - loop * tau))
+def skin(u, v) = (r(u, v) * cos(u * tau), r(u, v) * sin(u * tau), height * v)
+part vessel
+  surface skin
+
+animate
+  length 4                                  # seconds
+  fps 24                                    # frames a second (24 if you don't say)
+  loop                                      # or: once
+  key height 0: 0.22, 2: 0.3 smooth, 4: 0.22 smooth
+```
+
+- **`loop`** (the default) starts again at the end: `time` wraps round, so anything written
+  with `loop` (`sin(loop * tau)`) meets itself exactly. **`once`** plays through and holds its
+  last frame; before 0 it holds its first.
+- With no `animate` block, or no `length`, time just runs on, and `loop` turns over once a second.
+- **`key slider time: value, time: value …`** moves a slider over time. It holds the first
+  value before the first key and the last value after the last. A word after a value says how
+  to arrive there: `linear` (if you say nothing), `smooth` (eased at both ends), `in` (slow
+  start), `out` (slow finish) or `hold` (stay, then jump). In a loop, make the last key's value
+  the first's. A slider you set yourself (`--set`, or `values` in Python) stays where you put
+  it.
+- **The topology holds.** Counts are worked out once, at time 0, so every frame has the same
+  vertices and faces in the same order; only where they are changes. (A boolean can still cut
+  differently from frame to frame.)
+- **Only what moves is rebuilt.** Each part is read for the names it uses. A part that uses
+  none of the clock, no keyed slider, and measures against no part that does, is built once
+  and kept. The same goes for sliders: moving one rebuilds only the parts that read it.
+- `codeshapes build wave.shape -o wave.obj --time 1.5` (or `--frame 36`) builds one moment.
+  `--frames` writes the animation: to a `.glb` it is one file that plays (every frame a morph
+  target, a loop coming back to its start), and with `#` in the name (`-o out/wave_###.obj`)
+  it is a file for each frame. In Python: `export.build(shape, {"time": 1.5})`,
+  `export.animation(shape)`.
+- On the live page a moving shape gets a play button and a time bar.
+
+## Scatter: copies spread over a surface
+
+```
+part hill
+  surface hump
+part grass
+  rect 0.002, 0.0004
+  extrude 0.05
+  scatter 500 on hill apart 0.004 align up spin 360 * rand scale 0.5 + rand where nz
+```
+
+`scatter n on name[, name…]` replaces the part with copies of itself at n places on the parts
+named, which must be written above (as built: before their bevels and booleans). Places are
+spread evenly by area. They come from the language's own hash, so every build of the language
+puts them in the same places, and raising n keeps the ones already there.
+
+| word | what it does |
+|---|---|
+| `seed s` | a different spread |
+| `apart d` | drop any place closer than d to one already taken, so nothing overlaps (n is then the most you can get) |
+| `where maths` | the chance, from 0 to 1, that a place is used: `where z > 0.02`, `where nz` (more on flat ground), `where noise(x * 20, y * 20)` |
+| `scale maths` | each copy's size (1 if you don't say) |
+| `spin maths` | degrees each copy is turned about its own up |
+| `sink maths` | how far each copy is pushed into the surface |
+| `align normal` / `align up` | each copy's own z stands along the surface (the default), or stays upright |
+
+The maths after `where`, `scale`, `spin` and `sink` can use the place itself: `x y z`, the
+surface's direction there `nx ny nz`, the place's number `i`, and `rand`, a number from 0 to 1
+of its own. Copies are real geometry, like `array` and `at`: they can cut, be cut and be
+bevelled. A scatter that uses `time` moves; one that doesn't is built once.
+
+## Particles
+
+```
+particles water
+  count 12000
+  from spout                              # born on this part's surface
+  life 1.6 + 0.8 * rand                   # seconds
+  velocity 0.1 * (rand(1) - 0.5), 0.1 * (rand(2) - 0.5), 0.9
+  force 0, 0, -2.2                        # metres a second, each second; as many force lines as you like
+  drag 0.25
+  collide basin bounce 0.25               # a part they can't pass through
+  floor 0 bounce 0.2
+  size 0.0035                             # metres across
+  color 0.35, 0.6 + 0.2 * rand(5), 0.95
+```
+
+A `particles` block goes at the top level, like `finish`. Particles are not geometry: they
+don't join the mesh. The live page draws them, `codeshapes build … -o water.ply --time 2`
+writes them as a point cloud, and `particles.simulate(shape, values={"time": 2})` gives them
+to Python as arrays.
+
+| line | what it says |
+|---|---|
+| `count n` | how many (the only line that has to be there) |
+| `from part[, part…]` | where they are born: spread over those parts' surfaces. Without it, at 0, 0, 0 |
+| `life maths` | how long each lives, in seconds (1 if you don't say) |
+| `burst` / `burst at maths` | all born at once (at that time) and gone after one life. Without it they are a steady stream: each is born again when its life is over |
+| `velocity x, y, z` or `speed s` | how fast it sets off; `speed` is along the surface it was born on |
+| `force x, y, z` | a push, in metres a second each second |
+| `drag d` | how quickly it loses speed |
+| `floor z [bounce b]` | a level it can't go below |
+| `collide part [bounce b]` | a part it can't pass through |
+| `size maths` · `color r, g, b` · `alpha maths` | how it is drawn |
+| `glow` | drawn as light that adds up (sparks, fire) rather than as dots |
+| `shape part` | draw that part at every particle, its up along the way the particle is going; `size` is then how many times the part's own size (1 if you don't say). The part itself isn't drawn |
+| `seed s` · `substeps n` | a different set of random numbers · steps to each frame (2) |
+
+**The maths** can use the sliders, the clock, and the particle's own numbers: where it is
+`x y z`, how fast `vx vy vz` and `speed`, the surface it was born on `nx ny nz`, its `age` and
+`life` in seconds, its number `i`, and `rand`. `rand` is a number from 0 to 1 that is the
+particle's own for good; `rand(1)`, `rand(2)`… are more of them, all different. `life` and
+`burst at` are worked out before a particle exists, so they can use only `rand`, `i` and the
+sliders.
+
+**How they move.** A particle's life is a timetable: it is born every `life` seconds, a
+fixed part of a life out of step with the others, so its age at any time is known without
+having watched it. That gives two ways to work them out, chosen for you:
+
+- **Plain maths of age.** If nothing pushes a particle but a steady pull (no `drag`, `floor`
+  or `collide`; forces that don't use where it is, how fast, or the clock), where it is at any
+  age is one formula. Nothing is stepped or remembered: any time, in any order, exactly.
+- **Stepped.** Otherwise each is moved on `fps × substeps` times a second from where it was. A
+  stream is run in first, so it is already flowing at time 0.
+
+**Loops.** In a looping animation every life is trimmed a little so a whole number of them
+fits the loop. The last frame then runs into the first with nothing jumping, stepped or not.
+
+**On the graphics card.** The page writes the block's lines as a shader. Where each particle
+is and how fast it goes are kept in two textures, and one draw steps all of them, so a
+million cost about what a thousand cost in Python. Plain-maths particles have no textures at
+all. `tests/test_motion.py` runs the page's shaders in headless Chrome against the numpy
+reference: plain-maths particles agree to under a micrometre, and 99 in 100 stepped ones to
+under 0.2 mm (a bounce magnifies float rounding for the rest).
+
+**`collide`** feels the part through a grid of distances 24 points across, so particles stay
+out to within one cell of that grid (a twenty-fourth of the part's size), and features finer
+than that are rounded over. An open part (a bowl made with `cap no`) stops particles from both
+sides. A part that moves has its grid made again each time it changes, which is slow.
 
 ## Finishing a part: displace, distance, relax, drape
 
@@ -342,12 +488,16 @@ From Python: `text, notes = partdown.convert(source)`.
   They stop with a message. So does a sweep whose profile isn't a circle round 0, 0.
 - Noise, conditions, and a `repeat` beside other profile lines are written with today's
   numbers. The notes list each slider that stopped working.
+- A shape that moves is written as it stands at one moment (time 0, or `--time`): the clock
+  and the sliders with keys become numbers. `scatter` stops with a message, and particles
+  stay behind.
 - Colours that change from place to place, roughness and metal stay behind.
 
 ## The live page
 
 `codeshapes page file.shape` (or `page.shape_page(path, source)` in Python) writes one HTML file
-that rebuilds the model as its sliders move. **Edit the model** opens the source: it rebuilds as
+that rebuilds the model as its sliders move. A shape that moves, or has particles, gets a play
+button and a time bar; a slider with keys is shown moving and can't be dragged. **Edit the model** opens the source: it rebuilds as
 you type, sliders follow the `param` lines (keeping values you have set), and a mistake shows its
 line while the last good model stays on screen. **OBJ** downloads what is on screen as quads and
 n-gons, one object per part, Y up.
