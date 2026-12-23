@@ -1,6 +1,7 @@
 """The command line.
 
     codeshapes build knob.shape -o knob.stl --set dia=0.04      (.stl, .obj or .glb)
+    codeshapes build knob.shape -o knob.part                    (true CAD, for 3D Builds)
     codeshapes build stone.shape -o stone.glb --bake 2048       (displace as a normal map)
     codeshapes page  knob.shape gear.shape -o models.html
     codeshapes check knob.shape
@@ -14,7 +15,7 @@ import argparse
 import os
 import sys
 
-from . import export, page, report
+from . import export, page, partdown, report
 from .expr import ExprError
 from .language import parse
 
@@ -58,6 +59,16 @@ def cmd_build(args):
     _title, _sub, source = read(args.file)
     shape = parse(source)
     out = args.output or os.path.splitext(args.file)[0] + ".obj"
+    if out.lower().endswith(".part"):
+        if args.bake or args.occlusion or args.scale or args.uv != "atlas":
+            raise ExprError("a .part file is solid CAD in millimetres: --bake, --occlusion, --scale and --uv are for meshes")
+        text, notes = partdown.convert(source, slider_values(shape, args.set), _title)
+        with open(out, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        for note in notes:
+            print(f"note: {note}")
+        print(f"wrote {out} (Partdown, mm)")
+        return
     picture = None
     if args.bake:
         if not out.lower().endswith(".glb") or args.uv != "atlas":
@@ -139,9 +150,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="codeshapes", description="Build 3D models from Code Shapes text.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    b = sub.add_parser("build", help="build a shape and write it as .obj, .stl or .glb")
+    b = sub.add_parser("build", help="build a shape and write it as .obj, .stl, .glb or .part")
     b.add_argument("file", help="a .shape file")
-    b.add_argument("-o", "--output", help="where to write (.obj, .stl or .glb); default: next to the file, as .obj")
+    b.add_argument("-o", "--output", help="where to write (.obj, .stl or .glb, or .part for CAD); default: next to the file, as .obj")
     b.add_argument("--set", action="append", metavar="NAME=VALUE", help="a slider value; repeat for more")
     b.add_argument("--scale", type=float, help="multiply every coordinate (default: 1 for .obj, 1000 for .stl; not for .glb)")
     b.add_argument("--uv", choices=("atlas", "surface"), default="atlas",

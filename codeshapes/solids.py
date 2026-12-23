@@ -1609,14 +1609,10 @@ def _frames(points, closed=False):
     that mismatch is spread evenly over the loop so the ends meet.
     """
     n = len(points)
-    tan = np.zeros((n, 3))
-    if closed:
-        tan[:] = np.roll(points, -1, axis=0) - np.roll(points, 1, axis=0)
-    else:
-        tan[0] = points[1] - points[0]
-        tan[-1] = points[-1] - points[-2]
-        if n > 2:
-            tan[1:-1] = points[2:] - points[:-2]
+    into, out = _legs(points, closed)
+    tan = into + out                       # halfway between the two runs, however long each is
+    back = np.linalg.norm(tan, axis=1) < 1e-9
+    tan[back] = out[back]
     tan /= np.maximum(np.linalg.norm(tan, axis=1, keepdims=True), 1e-12)
 
     seed = np.array([0.0, 0.0, 1.0])
@@ -1630,21 +1626,50 @@ def _frames(points, closed=False):
         cross = np.cross(t0, t1)
         length = float(np.linalg.norm(cross))
         if length < 1e-9:
-            out = prev_normal.copy()
+            turned = prev_normal.copy()
         else:
             angle = math.atan2(length, float(np.dot(t0, t1)))
-            out = _rotate_about(prev_normal, cross / length, angle)
-        out = out - t1 * float(np.dot(out, t1))            # keep it square to the path
-        return out / max(np.linalg.norm(out), 1e-12)
+            turned = _rotate_about(prev_normal, cross / length, angle)
+        turned = turned - t1 * float(np.dot(turned, t1))   # keep it square to the path
+        return turned / max(np.linalg.norm(turned), 1e-12)
+
+    def along(i, j):                       # by way of the run between them, or it would twist there
+        return carry(carry(normal[i], tan[i], out[i]), out[i], tan[j])
 
     for i in range(1, n):
-        normal[i] = carry(normal[i - 1], tan[i - 1], tan[i])
+        normal[i] = along(i - 1, i)
     if closed:
-        back = carry(normal[-1], tan[-1], tan[0])
+        back = along(n - 1, 0)
         phi = math.atan2(float(np.dot(np.cross(back, normal[0]), tan[0])), float(np.dot(back, normal[0])))
         for i in range(1, n):
             normal[i] = _rotate_about(normal[i], tan[i], phi * i / n)
     return tan, normal, np.cross(tan, normal)
+
+
+def _legs(points, closed=False):
+    """The unit directions a path arrives at and leaves each point by (the same at its ends)."""
+    ahead = np.roll(points, -1, axis=0) - points
+    ahead /= np.maximum(np.linalg.norm(ahead, axis=1, keepdims=True), 1e-12)
+    if not closed:
+        ahead[-1] = ahead[-2]
+    into = np.roll(ahead, 1, axis=0)
+    if not closed:
+        into[0] = ahead[0]
+    return into, ahead
+
+
+def _mitre(points, closed=False):
+    """(direction, extra) at each point: a ring there has to reach further along `direction`,
+    by that share, for the runs on both sides to keep the profile's full width. Without it a
+    pipe is pinched wherever its path turns a corner. (Held at four times, for hairpins.)"""
+    into, out = _legs(points, closed)
+    half = np.linalg.norm(into + out, axis=1) / 2
+    across = out - into
+    length = np.linalg.norm(across, axis=1)
+    turning = length > 1e-9
+    across[turning] /= length[turning][:, None]
+    across[~turning] = 0.0
+    return across, np.where(turning, 1.0 / np.maximum(half, 0.25) - 1.0, 0.0)
 
 
 def is_closed_path(spine):
@@ -1678,8 +1703,10 @@ def sweep(profile, path, twist=0.0, scale_end=1.0, cap=True):
     ca, sa = np.cos(angle)[:, None], np.sin(angle)[:, None]
     rx = (px * ca - py * sa) * scale[:, None]
     ry = (px * sa + py * ca) * scale[:, None]
-    verts = (spine[:, None, :] + rx[..., None] * normal[:, None, :]
-             + ry[..., None] * binormal[:, None, :]).reshape(-1, 3)
+    offset = rx[..., None] * normal[:, None, :] + ry[..., None] * binormal[:, None, :]
+    across, extra = _mitre(spine, closed=loop)
+    offset = offset + ((offset * across[:, None, :]).sum(axis=-1) * extra[:, None])[..., None] * across[:, None, :]
+    verts = (spine[:, None, :] + offset).reshape(-1, 3)
 
     along = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(spine, axis=0), axis=1))])
     total = along[-1] + (float(np.linalg.norm(spine[0] - spine[-1])) if loop else 0.0)

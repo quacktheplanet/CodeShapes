@@ -34,6 +34,31 @@ part ring
     close
   revolve degrees turn
 """, [{}, {"turn": 45, "inner": 0.005}, {"turn": 350}]),
+    "a rect and a circle, each a whole outline in one line": ("""
+param w 0.1 0.06 0.2
+param r 0.004 0.002 0.008
+part plate
+  rect w, 0.06 round 0.008
+  extrude 0.01 round 0.002
+part slot subtract
+  rect w * 0.4, 0.01 at 0.01, -0.012 chamfer r / 4
+  extrude 0.03
+  translate z -0.01
+part hole subtract
+  circle r at (w / 2 - 0.012, 0.015)
+  extrude 0.03
+  translate z -0.01
+""", [{}, {"w": 0.15, "r": 0.007}]),
+    "gears, one off to the side": ("""
+param teeth 18 6 40
+param module 0.002 0.001 0.004
+part a
+  gear teeth, module backlash module * 0.05
+  extrude 0.008
+part b
+  gear 12, module at (teeth + 12) * module / 2, 0.001
+  extrude 0.008
+""", [{}, {"teeth": 8}, {"teeth": 40, "module": 0.0015}]),
     "bottle, touching the axis": ("""
 param h 0.3 0.1 1
 param neck 0.02 0.01 0.05
@@ -613,6 +638,10 @@ part ring
 }
 
 ERRORS = {
+    "a gear with no tooth size": "part a\n  gear 18\n  extrude 0.1",
+    "rect under an empty profile": "part a\n  profile\n  rect 0.1, 0.1\n  extrude 0.1",
+    "a rect with one number": "part a\n  rect 0.1\n  extrude 0.1",
+    "a circle placed in 3D": "part a\n  circle 0.1 at 0, 0, 0\n  extrude 0.1",
     "looks: color with two numbers": "part a\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.1\n    close\n  extrude 0.1\n  color 1, 0.5",
     "looks: roughness with nothing": "part a\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.1\n    close\n  extrude 0.1\n  roughness",
     "finishing: displace with no amount": "part a\n  profile\n    move 0, 0\n    line 0.1, 0\n    line 0.1, 0.1\n    close\n  extrude 0.1\n  displace",

@@ -98,7 +98,7 @@ KEYWORDS = {
     "relax": ("strength", "keep"),
     "drape": ("onto", "rounds", "gap", "floor"),
     "spline": ("steps", "as"),
-    "repeat": (),
+    "repeat": (), "rect": ("at", "round", "chamfer"), "circle": ("at",), "gear": ("at", "backlash"),
     "helix": ("radius", "pitch", "turns", "steps", "start"),
     "revolve": ("segments", "degrees", "angle", "axis", "cap"),
     "extrude": ("depth", "steps", "axis", "taper", "cap", "round"),
@@ -113,6 +113,7 @@ KEYWORDS = {
 
 PART_MODES = ("add", "subtract", "intersect")
 PROFILE_WORDS = ("move", "line", "arc", "curve", "follow", "spline", "repeat", "close", "shell")
+OUTLINE_WORDS = ("rect", "circle", "gear")               # a whole closed profile in one line
 PATH_WORDS = ("move", "line", "curve", "follow", "spline", "repeat", "helix")
 REPEAT_WORDS = ("move", "line", "arc", "curve", "follow", "spline", "repeat", "helix")
 
@@ -588,6 +589,14 @@ def parse(source):
                       (" except `keep`" if word == "profile" else ""))
             continue
 
+        if word in OUTLINE_WORDS:
+            if block is not None and block[0] == "profile" and not block[1]:
+                _fail(line_no, f"'{word}' is a whole outline by itself: leave out the `profile` line above it")
+            current[2].append(("profile", _outline(word, rest, line_no), line_no))
+            block = None
+            repeats = []
+            continue
+
         if word in PROFILE_WORDS or word in PATH_WORDS:
             if block is None:
                 _fail(line_no, f"'{word}' belongs inside a `profile` or `path` block")
@@ -609,7 +618,7 @@ def parse(source):
             continue
 
         _fail(line_no, f"'{word}' is not a shape command. Try: param, let, def, detail, part, finish, "
-                       "profile, path, " + ", ".join(sorted(set(PROFILE_WORDS + PATH_WORDS + SOLID_WORDS))))
+                       "profile, path, " + ", ".join(sorted(set(OUTLINE_WORDS + PROFILE_WORDS + PATH_WORDS + SOLID_WORDS))))
 
     if not parts:
         raise ShapeError("nothing to build: describe a profile and a revolve or extrude")
@@ -617,6 +626,74 @@ def parse(source):
     if clash:
         _fail(defs[clash[0]][3], f"'{clash[0]}' is both a def and a param or let")
     return Shape(params, parts, finish, lets, detail, defs)
+
+
+class Outline(list):
+    """The profile lines a one-line outline stands for, with what was asked for: its word and
+    (the numbers after it, x, y, the keywords)."""
+    word = args = None
+
+
+GEAR_FLANK = 6              # straight pieces up each side of a tooth
+GEAR_COS = 0.9396926207859084       # of the usual 20 degree pressure angle
+GEAR_INV = 0.014904383867336446     # tan(20 deg) - 20 deg, the angle an involute has turned by there
+
+
+def _gear_ops(teeth, module, x, y, backlash, line_no):
+    """A gear with involute teeth, the curve real ones have: unwinding a string from a circle
+    0.94 of the way out. `s` is how far it has unwound, in radii; the tooth narrows by
+    s - atan(s) on each side. One tooth points along +x."""
+    n, m = f"floor(({teeth}) + 0.5)", f"({module})"
+    foot = f"sqrt(max((1 - 2.5 / {n}) / {GEAR_COS}, 1) ** 2 - 1)"
+    tip = f"sqrt(((1 + 2 / {n}) / {GEAR_COS}) ** 2 - 1)"
+    half = f"pi / (2 * {n}) + {GEAR_INV}" + (f" - ({backlash}) / ({m} * {n})" if backlash else "")
+
+    def point(k, side, root=False):
+        s = f"({foot} + ({tip} - {foot}) * {k} / {GEAR_FLANK})"
+        r = f"{m} * ({n} / 2 - 1.25)" if root else f"{m} * {n} / 2 * {GEAR_COS} * sqrt(1 + {s} * {s})"
+        a = f"(gear_k * tau / {n} {side} ({half} - {s} + atan({s})))"
+        return ("line", f"({x}) + {r} * cos({a}), ({y}) + {r} * sin({a})", line_no)
+    up = [point(0, "-", root=True)] + [point(k, "-") for k in range(GEAR_FLANK + 1)]
+    down = [point(k, "+") for k in range(GEAR_FLANK, -1, -1)] + [point(0, "+", root=True)]
+    loop = Repeat(f"gear_k {n}")
+    loop.body = up + down
+    return [("repeat", loop, line_no), ("close", "", line_no)]
+
+
+def _outline(word, rest, line_no):
+    """`rect w, d [at x, y] [round r | chamfer c]`, `circle r [at x, y]` or `gear teeth, module
+    [at x, y] [backlash b]`, written out as the profile lines it stands for, so everything that
+    reads a profile reads these too."""
+    positional, named = split_args(rest, KEYWORDS[word])
+    centre = _top_level_split(named["at"].strip()) if "at" in named else ["0", "0"]
+    if len(centre) == 1 and centre[0].strip().startswith("("):       # `at (x, y)` reads the same
+        centre = _top_level_split(centre[0].strip()[1:-1])
+    if len(centre) != 2:
+        _fail(line_no, f"{word} goes `at x, y`: two numbers")
+    x, y = (c.strip() for c in centre)
+    out = Outline()
+    out.word, out.args = word, (positional, x, y, named)
+    if word == "gear":
+        if len(positional) != 2:
+            _fail(line_no, "gear needs its teeth and its module (tooth size), e.g. `gear 18, 0.002`: "
+                           "it comes out teeth * module across, halfway up the teeth")
+        out += _gear_ops(*positional, x, y, named.get("backlash"), line_no)
+        return out
+    if word == "circle":
+        if len(positional) != 1:
+            _fail(line_no, "circle needs its radius, e.g. `circle 0.02` or `circle 0.02 at 0.05, 0`")
+        r = positional[0]
+        out += [("move", f"({x}) + ({r}), {y}", line_no),
+                ("curve", f"x = ({x}) + ({r}) * cos(t * tau)  y = ({y}) + ({r}) * sin(t * tau)", line_no),
+                ("close", "", line_no)]
+        return out
+    if len(positional) != 2:
+        _fail(line_no, "rect needs a width and a depth, e.g. `rect 0.1, 0.06 round 0.008`")
+    w, d = positional
+    corner = "".join(f" {k} {named[k]}" for k in ("round", "chamfer") if k in named)
+    out += [(("move" if k == 0 else "line"), f"({x}) {sx} ({w}) / 2, ({y}) {sy} ({d}) / 2{corner}", line_no)
+            for k, (sx, sy) in enumerate((("-", "-"), ("+", "-"), ("+", "+"), ("-", "+")))] + [("close", "", line_no)]
+    return out
 
 
 def _vector(positional, named, scope, default=(0.0, 0.0, 0.0), line_no=0):

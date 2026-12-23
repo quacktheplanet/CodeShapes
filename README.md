@@ -104,7 +104,7 @@ down. Each is 15 to 40 lines.
 | `pot.shape` | a profile, `revolve`, and a part that cuts another |
 | `glazed.shape` | `color`, `roughness` and `metal` as maths: a glaze that runs down by `noise` |
 | `knob.shape` | chamfers and rounds, grip flutes cut with `array` |
-| `gear.shape` | teeth drawn by a `repeat` loop and a `def` |
+| `gear.shape` | real involute teeth from one line, `gear teeth, module` |
 | `vase.shape` | a `spline` through points, hollowed out |
 | `column.shape` | `surface`: one function of (u, v) that morphs and twists |
 | `fitting.shape` | bolt holes and a bore; a model with seven holes through it |
