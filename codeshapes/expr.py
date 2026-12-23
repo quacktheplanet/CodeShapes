@@ -219,7 +219,7 @@ def _walk(node, names, text):
     if isinstance(node, ast.Call):
         if not isinstance(node.func, ast.Name):
             raise ExprError(f"only plain function calls are allowed in {text!r}")
-        fn = FUNCTIONS.get(node.func.id)
+        fn = FUNCTIONS.get(node.func.id) or (names.get("_fns") or {}).get(node.func.id)
         defs = names.get("_defs") or {}
         if fn is None and node.func.id in defs:
             return _call_def(node, defs[node.func.id], names, text)

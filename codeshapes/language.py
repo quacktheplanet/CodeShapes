@@ -335,6 +335,8 @@ ANIMATE_WORDS = ("length", "fps", "loop", "once", "key")
 EASES = ("linear", "smooth", "in", "out", "hold")
 # top-level words: what an `animate` or `particles` block ends at
 TOP_WORDS = ("param", "let", "def", "detail", "part", "finish", "animate", "particles")
+PARTICLE_WORDS = ("count", "from", "seed", "life", "burst", "velocity", "speed", "force", "drag", "floor",
+                  "collide", "size", "color", "alpha", "glow", "shape", "substeps")
 
 
 def _texts(ops):
@@ -512,15 +514,19 @@ class Shape:
         self._needs = out
         return out
 
-    def moving(self):
-        """The names of the parts that change with time: they use `time`, `frame` or `loop`, a
-        slider with keys, a `let` worked out from one, or measure against a part that does."""
-        if not self.parts:
-            return []
+    def timed(self):
+        """The names whose values change with time: `time`, `frame`, `loop`, the sliders with
+        keys, and every `let` worked out from one of them."""
         timed = set(TIME_NAMES) | {name for name, _s, _l in (self.animation or {}).get("keys", ())}
         for name, source, _line in self.lets:                 # in order, so one pass is enough
             if timed & self._reach(set(WORD.findall(source))):
                 timed.add(name)
+        return timed
+
+    def moving(self):
+        """The names of the parts that change with time: they use `time`, `frame` or `loop`, a
+        slider with keys, a `let` worked out from one, or measure against a part that does."""
+        timed = self.timed()
         out, moved = [], set()
         for k, (names, measured) in enumerate(self.needs()):
             if names & timed or moved & set(measured):
@@ -694,9 +700,25 @@ def parse(source):
             animation = {"length": None, "fps": None, "mode": "loop", "keys": [], "line": line_no}
             section, block = "animate", None
             continue
+        if word == "particles":
+            name = rest.strip()
+            if not re.match(r"^[A-Za-z_]\w*$", name):
+                _fail(line_no, "particles need a name: `particles sparks`, with their lines underneath")
+            if any(name == g[0] for g in groups) or any(name == p[0] for p in parts) or name in seen or name in defs:
+                _fail(line_no, f"'{name}' is declared twice")
+            groups.append((name, [], line_no))
+            section, block = "particles", None
+            continue
         if section is not None:
             if word in TOP_WORDS:
                 section = None
+            elif section == "particles":
+                if word not in PARTICLE_WORDS:
+                    _fail(line_no, f"under `particles` go {', '.join(PARTICLE_WORDS)}, not '{word}'")
+                if any(word == w for w, _r, _l in groups[-1][1]) and word != "force":
+                    _fail(line_no, f"'{word}' is said twice for these particles")
+                groups[-1][1].append((word, rest, line_no))
+                continue
             elif section == "animate":
                 if word not in ANIMATE_WORDS:
                     _fail(line_no, f"under `animate` go length, fps, loop, once and key, not '{word}'")
@@ -829,6 +851,9 @@ def parse(source):
 
     if not parts:
         raise ShapeError("nothing to build: describe a profile and a revolve or extrude")
+    for name, _lines, group_line in groups:
+        if any(name == p[0] for p in parts):
+            _fail(group_line, f"'{name}' is declared twice")
     clash = sorted(set(defs) & seen)
     if clash:
         _fail(defs[clash[0]][3], f"'{clash[0]}' is both a def and a param or let")

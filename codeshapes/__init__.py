@@ -21,7 +21,7 @@ words, and numbers go through a small expression evaluator, so a shape from anyw
 to build. See docs/language.md for every word.
 """
 
-from . import bevel, csg, export, expr, page, partdown, report, solids
+from . import bevel, csg, export, expr, page, partdown, particles, report, solids
 from .expr import ExprError, evaluate
 from .language import KEYWORDS, SELECTORS, TEMPLATE, Part, Shape, ShapeError, parse, split_args
 from .solids import (MAX_FACES, Path, Profile, Solid, array, extrude, join, loft, mirror, place,
@@ -32,4 +32,4 @@ __version__ = "0.13.0"
 __all__ = ["parse", "Shape", "Part", "ShapeError", "ExprError", "evaluate", "TEMPLATE",
            "KEYWORDS", "SELECTORS", "split_args", "Profile", "Path", "Solid", "revolve", "extrude",
            "sweep", "loft", "shell", "array", "place", "mirror", "join", "transform", "MAX_FACES",
-           "solids", "expr", "report", "csg", "export", "page", "partdown", "bevel"]
+           "solids", "expr", "report", "csg", "export", "page", "partdown", "particles", "bevel"]
