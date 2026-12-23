@@ -84,7 +84,7 @@ def tokenise(line):
 
 # Keywords whose value is one plain word; everything else takes an expression, which
 # runs on until the next keyword.
-SINGLE_WORD = {"axis", "around", "clockwise", "cap", "as"}
+SINGLE_WORD = {"axis", "around", "clockwise", "cap", "as", "align"}
 
 # What each command accepts. Knowing this is what lets `move shade_r * 0.45, height`
 # keep "height" as maths while `array 6 around z` reads "around z" as a keyword.
@@ -109,6 +109,7 @@ KEYWORDS = {
     "shell": ("thickness",), "smooth": (), "close": (),
     "bevel": ("width", "segments", "shape", "angle"),
     "at": (), "mirror": (),
+    "scatter": ("on", "seed", "apart", "where", "scale", "spin", "sink", "align"),
 }
 
 PART_MODES = ("add", "subtract", "intersect")
@@ -139,7 +140,7 @@ def _key(line_no, rounds):
     or its line and the repeat rounds it sits in."""
     return (line_no,) + tuple(rounds) if rounds else line_no
 SOLID_WORDS = ("revolve", "extrude", "sweep", "loft", "surface", "translate", "rotate", "scale",
-               "array", "smooth", "bevel", "at", "mirror", "displace", "relax", "drape",
+               "array", "smooth", "bevel", "at", "mirror", "displace", "relax", "drape", "scatter",
                "color", "roughness", "metal")
 LOOK_WORDS = ("color", "roughness", "metal")     # how a part looks; they don't change its shape
 
@@ -1364,6 +1365,58 @@ def _drape(solid, named, scope, others, line_no):
     return solids.drape(solid, target, rounds, gap, floor)
 
 
+SCATTER_MAX = 200000
+
+
+def scatter_spots(positional, named, scope, others, line_no):
+    """Where a `scatter` line puts things: (points, normals, the names its maths can use at
+    each point: x y z, nx ny nz, i (the point's number) and rand (0 to 1, its own))."""
+    from .expr import _hash01
+    if len(positional) != 1 or "on" not in named:
+        _fail(line_no, "scatter needs how many and what on: `scatter 200 on body`")
+    count = integer(positional[0], scope, "how many to scatter", 0, SCATTER_MAX)
+    targets = []
+    for name in _top_level_split(named["on"]):
+        name = name.strip()
+        if name not in others:
+            _fail(line_no, f"scatter on '{name}': no part called that is written above this line"
+                           + (f" (there {'is' if len(others) == 1 else 'are'}: {', '.join(others)})" if others else ""))
+        targets.append(others[name])
+    seed = integer(named.get("seed", 0), scope, "seed")
+    points, normals = solids.scatter_points(targets, count, seed)
+    i = np.arange(count, dtype=np.int64)
+    key = np.full(count, seed, np.int64)
+
+    def names(keep):
+        return {**scope, "x": points[keep, 0], "y": points[keep, 1], "z": points[keep, 2],
+                "nx": normals[keep, 0], "ny": normals[keep, 1], "nz": normals[keep, 2],
+                "i": i[keep].astype(np.float64), "rand": _hash01(i[keep], key[keep], key[keep] * 0 + 5)}
+    keep = np.ones(count, bool)
+    if "where" in named:
+        chance = np.broadcast_to(np.asarray(evaluate(named["where"], names(keep)), np.float64), (count,))
+        keep = _hash01(i, key, key * 0 + 4) < chance
+    if "apart" in named:
+        apart = number(named["apart"], scope, "apart")
+        kept = np.flatnonzero(keep)
+        keep[kept[~solids.thinned(points[kept], apart)]] = False
+    return points[keep], normals[keep], names(keep)
+
+
+def _scatter(solid, positional, named, scope, others, line_no):
+    points, normals, names = scatter_spots(positional, named, scope, others, line_no)
+    how = str(named.get("align", "normal")).lower()
+    if how not in ("normal", "up"):
+        _fail(line_no, "align takes `normal` (each copy stands on the surface) or `up` (each stays upright)")
+
+    def each(word, default):
+        value = np.asarray(evaluate(named.get(word, default), names), np.float64)
+        if not np.isfinite(value).all():
+            raise ExprError(f"{word} came out as something that isn't a number: check the maths")
+        return value
+    return solids.scatter(solid, points, normals, each("scale", 1.0), each("spin", 0.0), each("sink", 0.0),
+                          upright=how == "up")
+
+
 def _look(word, positional, scope, line_no):
     """`color r, g, b`, `roughness x` or `metal x`: the maths as written, checked once."""
     texts = [str(t).strip() for t in positional]
@@ -1532,6 +1585,10 @@ def _build_part(name, mode, ops, scope, res=None, others=None, held=None, look=N
                         _fail(line_no, f"each position needs x, y and z (got {len(g)} numbers)")
                     spots.append(tuple(number(v, scope, name="position") for v in g))
                 solid = solids.place(solid, spots)
+            elif word == "scatter":
+                if solid is None:
+                    _fail(line_no, "scatter needs something to copy: put it after revolve, extrude, surface…")
+                solid = _scatter(solid, positional, named, scope, others, line_no)
             elif word == "mirror":
                 if solid is None:
                     _fail(line_no, "mirror needs something to mirror")

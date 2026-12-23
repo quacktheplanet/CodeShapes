@@ -679,6 +679,42 @@ part a
   extrude 0.01 + frame * 0.0001
 """, [{}, {"time": 7.3}, {"frame": 36}])
 
+# scatter: copies of a part spread over others, by area, from the language's own hash
+SOURCES["scatter: studs over a ball, thinned, masked, scaled, turned and sunk"] = ("""
+param count 300 0 2000
+param seed 3 0 50
+param gap 0.006 0 0.02
+def ball(u, v) = (0.05 * sin(v * pi) * cos(u * tau), 0.05 * sin(v * pi) * sin(u * tau), 0.05 - 0.05 * cos(v * pi))
+part body
+  surface ball around 24 along 12
+part studs
+  profile
+    move 0, 0
+    line 0.002, 0
+    line 0.0005, 0.006
+    line 0, 0.006
+  revolve segments 6
+  scatter count on body seed seed apart gap where z > 0.02 scale 0.6 + 0.8 * rand spin 360 * rand sink 0.0005
+""", [{}, {"count": 500, "seed": 11}, {"gap": 0, "count": 40}, {"count": 0}])
+SOURCES["scatter: upright posts over two parts, moving with time"] = ("""
+param n 60 0 400
+part floor
+  rect 0.2, 0.1
+  extrude 0.01
+part ramp
+  profile
+    move 0, 0
+    line 0.1, 0
+    line 0.1, 0.05
+    close
+  extrude 0.1 axis y
+  translate 0.1, -0.05, 0
+part posts
+  rect 0.004, 0.002
+  extrude 0.01 + 0.004 * sin(loop * tau)
+  scatter n on floor, ramp align up spin i * 10 + frame scale 1 + 0.5 * nz where 0.5 + 0.5 * sin(x * 40 + time)
+""", [{}, {"n": 200}, {"time": 0.4}])
+
 ERRORS = {
     "a gear with no tooth size": "part a\n  gear 18\n  extrude 0.1",
     "rect under an empty profile": "part a\n  profile\n  rect 0.1, 0.1\n  extrude 0.1",
@@ -718,6 +754,9 @@ ERRORS = {
     "a word that doesn't belong under animate": "param h 1\npart a\n  circle h\n  extrude 1\nanimate\n  wobble 3\n",
     "a key without a colon": "param h 1\npart a\n  circle h\n  extrude 1\nanimate\n  key h 0 1\n",
     "two animate blocks": "part a\n  circle 1\n  extrude 1\nanimate\n  length 2\nanimate\n  length 3\n",
+    "scatter on a part that isn't there": "part a\n  circle 1\n  extrude 1\n  scatter 5 on b\n",
+    "scatter with nothing to scatter on": "part b\n  circle 1\n  extrude 1\npart a\n  circle 1\n  extrude 1\n  scatter 5\n",
+    "scatter with a strange align": "part b\n  circle 1\n  extrude 1\npart a\n  circle 1\n  extrude 1\n  scatter 5 on b align sideways\n",
 }
 
 _checks = 0

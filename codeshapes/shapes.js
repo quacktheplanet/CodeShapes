@@ -1774,6 +1774,122 @@ function place(solid, positions) {
   if (positions.length * Math.max(each, 1) > MAX_FACES) throw new ExprError(`${positions.length} copies would be about ${positions.length * each} faces`);
   return join(positions.map((p) => transform(solid, p)));
 }
+// ---- scatter (solids.py's scatter_points, thinned, frames_on and scatter) -----------------
+function scatterPoints(targets, count, seed = 0) {
+  const tri = [];
+  for (const t of targets) if (t && !t.empty) for (const c of trianglesOf(t)) tri.push(c);
+  const nt = tri.length, e1 = new Array(nt), e2 = new Array(nt), cr = new Array(nt), twice = new Float64Array(nt), reach = new Float64Array(nt);
+  let sum = 0;
+  for (let k = 0; k < nt; k++) {
+    const [a, b, c] = tri[k];
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const x = u[1] * w[2] - u[2] * w[1], y = u[2] * w[0] - u[0] * w[2], z = u[0] * w[1] - u[1] * w[0];
+    e1[k] = u; e2[k] = w; cr[k] = [x, y, z];
+    twice[k] = Math.sqrt(x * x + y * y + z * z);
+    sum += twice[k]; reach[k] = sum;
+  }
+  if (!nt || !(sum > 0)) throw new ExprError("there is no surface to scatter on");
+  const points = new Float64Array(3 * count), normals = new Float64Array(3 * count);
+  for (let i = 0; i < count; i++) {
+    const want = hash01(i, seed, 1) * sum;
+    let lo = 0, hi = nt;                         // the first triangle whose running total is past `want`
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (reach[mid] > want) hi = mid; else lo = mid + 1; }
+    const k = Math.min(lo, nt - 1);
+    let a = hash01(i, seed, 2), b = hash01(i, seed, 3);
+    if (a + b > 1) { a = 1 - a; b = 1 - b; }
+    for (let d = 0; d < 3; d++) points[3 * i + d] = tri[k][0][d] + a * e1[k][d] + b * e2[k][d];
+    if (twice[k] > 0) for (let d = 0; d < 3; d++) normals[3 * i + d] = cr[k][d] / twice[k];
+    else normals[3 * i + 2] = 1;
+  }
+  return [points, normals];
+}
+// which of the points numbered in `order` stay when none may be closer than `apart` to one before it that stayed
+function thinned(points, order, apart) {
+  if (!(apart > 0)) return order.slice();
+  const cells = new Map(), limit = apart * apart, out = [];
+  for (const k of order) {
+    const p = [points[3 * k], points[3 * k + 1], points[3 * k + 2]];
+    const cell = p.map((v) => Math.floor(v / apart));
+    let near = false;
+    for (let dx = -1; dx <= 1 && !near; dx++) for (let dy = -1; dy <= 1 && !near; dy++) for (let dz = -1; dz <= 1 && !near; dz++)
+      for (const q of cells.get((cell[0] + dx) + "," + (cell[1] + dy) + "," + (cell[2] + dz)) || []) {
+        const ex = p[0] - q[0], ey = p[1] - q[1], ez = p[2] - q[2];
+        if (ex * ex + ey * ey + ez * ez < limit) { near = true; break; }
+      }
+    if (near) continue;
+    const key = cell.join(",");
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(p);
+    out.push(k);
+  }
+  return out;
+}
+// the two directions across the surface that go with a normal: [x across, y across, the normal]
+function frameOn(n, upright) {
+  if (upright) return [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  const side = Math.abs(n[1]) > 0.999, rx = side ? 1 : 0, ry = side ? 0 : 1;
+  let tx = [ry * n[2], -rx * n[2], rx * n[1] - ry * n[0]];
+  const len = Math.sqrt(tx[0] * tx[0] + tx[1] * tx[1] + tx[2] * tx[2]);
+  tx = [tx[0] / len, tx[1] / len, tx[2] / len];
+  return [tx, [n[1] * tx[2] - n[2] * tx[1], n[2] * tx[0] - n[0] * tx[2], n[0] * tx[1] - n[1] * tx[0]], n];
+}
+function scatter(solid, points, normals, order, scale, spin, sink, upright) {
+  const count = order.length, each = solid.faceCount;
+  if (count * Math.max(each, 1) > MAX_FACES) throw new ExprError(`${count} copies would be about ${count * each} faces`);
+  const v = solid.verts, nv = v.length / 3, copies = [];
+  const at = (value, j) => (isArr(value) ? value[j] : value);
+  order.forEach((k, j) => {
+    const [tx, ty, tz] = frameOn([normals[3 * k], normals[3 * k + 1], normals[3 * k + 2]], upright);
+    const turn = at(spin, j) * Math.PI / 180, c = Math.cos(turn), s = Math.sin(turn), size = at(scale, j), down = at(sink, j);
+    const out = new Float64Array(v.length);
+    for (let i = 0; i < nv; i++) {
+      const lx = (v[3 * i] * c - v[3 * i + 1] * s) * size, ly = (v[3 * i] * s + v[3 * i + 1] * c) * size, lz = v[3 * i + 2] * size - down;
+      for (let d = 0; d < 3; d++) out[3 * i + d] = points[3 * k + d] + lx * tx[d] + ly * ty[d] + lz * tz[d];
+    }
+    copies.push(new Solid(out, solid.quads, solid.tris, solid.ngons, solid.tags));
+  });
+  return join(copies);
+}
+const SCATTER_MAX = 200000;
+// where a `scatter` line puts things: {points, normals, order (the points that stay), names (what its maths can use at each)}
+function scatterSpots(pos, named, scope, others, line) {
+  if (pos.length !== 1 || named.on === undefined) fail(line, "scatter needs how many and what on: `scatter 200 on body`");
+  const count = integer(pos[0], scope, "how many to scatter", 0, SCATTER_MAX);
+  const targets = commas(named.on).map((raw) => {
+    const name = raw.trim();
+    if (!others.has(name)) {
+      const known = [...others.keys()];
+      fail(line, `scatter on '${name}': no part called that is written above this line` + (known.length ? ` (there ${known.length === 1 ? "is" : "are"}: ${known.join(", ")})` : ""));
+    }
+    return others.get(name);
+  });
+  const seed = integer(named.seed ?? 0, scope, "seed");
+  const [points, normals] = scatterPoints(targets, count, seed);
+  const names = (order) => {
+    const col = (from, d) => Float64Array.from(order, (k) => from[3 * k + d]);
+    return Object.assign({}, scope, { x: col(points, 0), y: col(points, 1), z: col(points, 2), nx: col(normals, 0), ny: col(normals, 1), nz: col(normals, 2),
+      i: Float64Array.from(order), rand: Float64Array.from(order, (k) => hash01(k, seed, 5)) });
+  };
+  let order = range(count);
+  if (named.where !== undefined && count) {
+    const chance = evaluate(named.where, names(order));
+    order = order.filter((k) => hash01(k, seed, 4) < (isArr(chance) ? chance[k] : chance));
+  }
+  if (named.apart !== undefined) order = thinned(points, order, number(named.apart, scope, "apart"));
+  return { points, normals, order, names: names(order) };
+}
+function scatterSolid(solid, pos, named, scope, others, line) {
+  const { points, normals, order, names } = scatterSpots(pos, named, scope, others, line);
+  const how = String(named.align ?? "normal").toLowerCase();
+  if (how !== "normal" && how !== "up") fail(line, "align takes `normal` (each copy stands on the surface) or `up` (each stays upright)");
+  const each = (word, dflt) => {
+    const value = evaluate(named[word] ?? dflt, names);
+    if (value instanceof Point) throw new ExprError(POINT_MATHS);
+    if (isArr(value) ? value.some((x) => !isFinite(x)) : !isFinite(value)) throw new ExprError(`${word} came out as something that isn't a number: check the maths`);
+    return value;
+  };
+  return scatter(solid, points, normals, order, each("scale", 1), each("spin", 0), each("sink", 0), how === "up");
+}
 function mirror(solid, axes) {
   let out = [solid];
   for (const axis of String(axes).toLowerCase()) {
@@ -1786,7 +1902,7 @@ function mirror(solid, axes) {
 
 // ---- the language -------------------------------------------------------------------------
 
-const SINGLE_WORD = new Set(["axis", "around", "clockwise", "cap", "as"]);
+const SINGLE_WORD = new Set(["axis", "around", "clockwise", "cap", "as", "align"]);
 const KEYWORDS = {
   move: ["as", "round", "chamfer"], line: ["as", "round", "chamfer"], arc: ["radius", "steps", "clockwise", "as"], curve: ["x", "y", "z", "steps", "as"],
   follow: ["from", "to", "steps", "as"], spline: ["steps", "as"], repeat: [], rect: ["at", "round", "chamfer"], circle: ["at"], gear: ["at", "backlash"], surface: ["around", "along", "cap"], displace: ["refine"], relax: ["strength", "keep"], drape: ["onto", "rounds", "gap", "floor"],
@@ -1796,6 +1912,7 @@ const KEYWORDS = {
   translate: ["x", "y", "z"], rotate: ["x", "y", "z"], scale: ["x", "y", "z"],
   array: ["count", "around", "x", "y", "z"], shell: ["thickness"], smooth: [], close: [],
   bevel: ["width", "segments", "shape", "angle"], at: [], mirror: [],
+  scatter: ["on", "seed", "apart", "where", "scale", "spin", "sink", "align"],
 };
 const PART_MODES = ["add", "subtract", "intersect"];
 const OUTLINE_WORDS = ["rect", "circle", "gear"];      // a whole closed profile in one line
@@ -1811,7 +1928,7 @@ function repeatHeader(rest, line) {
 // what a profile or path command is known by in the plan: its line, or its line and repeat rounds
 const opKey = (line, rounds) => (rounds.length ? `${line}@${rounds.join(".")}` : line);
 const lineOf = (key) => String(key).split("@")[0];
-const SOLID_WORDS = ["revolve", "extrude", "sweep", "loft", "surface", "displace", "relax", "drape", "translate", "rotate", "scale", "array", "smooth", "bevel", "at", "mirror", "color", "roughness", "metal"];
+const SOLID_WORDS = ["revolve", "extrude", "sweep", "loft", "surface", "displace", "relax", "drape", "translate", "rotate", "scale", "array", "smooth", "bevel", "at", "mirror", "scatter", "color", "roughness", "metal"];
 // how a part looks; these change no geometry, so this build only checks them and moves on
 const LOOK_WORDS = ["color", "roughness", "metal"];
 const DETAIL_PRESETS = { draft: 0.003, normal: 0.001, fine: 0.0003 };
@@ -2305,6 +2422,9 @@ function buildPart(name, ops, scope, res = null, others = new Map()) {
       } else if (word === "drape") {
         if (!solid) fail(line, "drape needs a sheet to lay down: a `surface` (or any part) above it");
         solid = drapeSolid(solid, named, scope, others, line);
+      } else if (word === "scatter") {
+        if (!solid) fail(line, "scatter needs something to copy: put it after revolve, extrude, surface…");
+        solid = scatterSolid(solid, pos, named, scope, others, line);
       } else if (word === "mirror") {
         if (!solid) fail(line, "mirror needs something to mirror");
         const axes = rest.replace(/,/g, " ").split(/\s+/).join("").toLowerCase();
