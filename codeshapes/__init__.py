@@ -9,6 +9,9 @@ relax, drape). Sliders are part of the text, so one file is a whole family of mo
     mesh = export.build(shape, {"height": 0.03})      # booleans included
     export.write(mesh, "knob.stl")                    # or .obj, or .glb with UVs
 
+    from codeshapes import partdown
+    text, notes = partdown.convert(source)            # CAD export: the shape as a true solid
+
     from codeshapes import page
     page.shape_page("knob.html", source)              # a live page with sliders
 
@@ -18,7 +21,7 @@ words, and numbers go through a small expression evaluator, so a shape from anyw
 to build. See docs/language.md for every word.
 """
 
-from . import bevel, csg, export, expr, page, report, solids
+from . import bevel, csg, export, expr, page, partdown, report, solids
 from .expr import ExprError, evaluate
 from .language import KEYWORDS, SELECTORS, TEMPLATE, Part, Shape, ShapeError, parse, split_args
 from .solids import (MAX_FACES, Path, Profile, Solid, array, extrude, join, loft, mirror, place,
@@ -29,4 +32,4 @@ __version__ = "0.13.0"
 __all__ = ["parse", "Shape", "Part", "ShapeError", "ExprError", "evaluate", "TEMPLATE",
            "KEYWORDS", "SELECTORS", "split_args", "Profile", "Path", "Solid", "revolve", "extrude",
            "sweep", "loft", "shell", "array", "place", "mirror", "join", "transform", "MAX_FACES",
-           "solids", "expr", "report", "csg", "export", "page", "bevel"]
+           "solids", "expr", "report", "csg", "export", "page", "partdown", "bevel"]

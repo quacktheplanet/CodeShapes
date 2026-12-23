@@ -10,7 +10,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from codeshapes import expr, language, solids  # noqa: E402
+from codeshapes import expr, language, report, solids  # noqa: E402
 
 _checks = 0
 
@@ -470,6 +470,49 @@ def test_closed_sweeps():
     check(solids.is_closed(twisted), "a ring with a full twist is still closed")
 
 
+PIPE = """
+part pipe
+  profile
+    move -0.01, -0.01
+    line 0.01, -0.01
+    line 0.01, 0.01
+    line -0.01, 0.01
+    close
+  path
+    move 0, 0, 0
+    line 0, 0, 0.06
+    line 0.15, 0, 0.06
+    line 0.15, 0.03, 0.1
+  sweep
+"""
+
+
+def test_pipes_keep_their_width_round_corners():
+    pipe = language.parse(PIPE).build()
+    length = 0.06 + 0.15 + 0.05
+    true = 0.02 * 0.02 * length            # mitred runs hold exactly section x length
+    got = report.measure_solid(pipe)["volume"]
+    check(abs(got - true) < 1e-3 * true, f"a square pipe round two corners isn't pinched ({got / true:.4f} of section x length)")
+
+
+def test_gears_turn_together():
+    """Two gears at the usual distance never touch through a whole tooth, and never have much
+    play: that only works if the teeth have the right curve."""
+    from manifold3d import CrossSection
+
+    def outline(teeth):
+        solid = language.parse(f"part a\n  gear {teeth}, 0.002 backlash 0.0001\n  extrude 1").build()
+        return CrossSection([solid.verts[:len(solid.verts) // 2, :2].astype(float) * 1000])
+    for small, big in ((18, 30), (12, 24), (18, 18)):
+        a, b, widest = outline(small), outline(big), 0
+        for turn in np.linspace(0, 360 / small, 7):
+            free = [d for d in np.linspace(-1, 1, 41)
+                    if (a.rotate(turn) ^ b.rotate(180 - 180 / big - turn * small / big + d).translate((small + big, 0))).area() < 2e-4]
+            check(any(abs(d) < 1e-9 for d in free), f"{small} and {big} teeth clear each other at {turn:.1f} degrees")
+            widest = max(widest, max(free) - min(free))
+        check(widest < 0.9, f"and with little play ({widest:.2f} degrees)")
+
+
 def main():
     test_expressions()
     test_profiles_and_solids()
@@ -478,6 +521,8 @@ def main():
     test_language_extras()
     test_named_transforms()
     test_closed_sweeps()
+    test_pipes_keep_their_width_round_corners()
+    test_gears_turn_together()
     print(f"\nAll {_checks} checks passed.")
 
 

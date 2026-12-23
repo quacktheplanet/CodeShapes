@@ -50,6 +50,31 @@ nearest cell point; both are defined exactly (one integer hash, no library calls
 `0.05 + 0.004 * noise(t * 12)` gives the same knurl, wear or rock face in every build of the
 language, number for number.
 
+## A whole outline in one line
+
+`rect`, `circle` and `gear` are closed profiles by themselves, centred on `at` (or on 0, 0), so they
+need no `profile` line above them:
+
+```
+part plate
+  rect 0.12, 0.08 round 0.008
+  extrude 0.01
+part holes subtract
+  circle 0.002 at 0.052, 0.032
+  extrude 0.03
+  translate z -0.01
+  mirror x y
+```
+
+`rect w, d [at x, y] [round r | chamfer c]`, `circle r [at x, y]`. They are written out as the
+profile lines they stand for, so they build exactly the same mesh, in fewer words.
+
+`gear teeth, module [at x, y] [backlash b]` has real involute teeth (20 degrees). `module` is
+the tooth size: the gear is `teeth * module` across, halfway up its teeth, and two gears of the
+same module run together with their centres half the sum of those apart. `backlash` thins each
+tooth, so a pair has room to turn. Under about 17 teeth a real gear has undercut roots, which
+aren't drawn.
+
 ## Curves as code
 
 `def` names some maths so you can use it anywhere; a def whose body is a point is a curve.
@@ -305,6 +330,19 @@ lower-level call: it reports genus, volume and area, and `.polygons()` joins the
 into the faces they were cut from). The live page cuts parts in the browser with the same engine
 as WebAssembly (`manifold-3d`), so the page shows the real model: same genus, triangle count,
 volume and area as Python.
+
+## CAD export
+
+`codeshapes build knob.shape -o knob.part` writes the shape as a CAD part, in
+Partdown (a text CAD format), in millimetres. There, arcs, holes and rounds are real curves
+instead of facets, the sliders still work, and the part can be stress tested or exported as STEP.
+From Python: `text, notes = partdown.convert(source)`.
+
+- `displace`, `relax`, `drape` and surfaces that close to a point only make sense for a mesh.
+  They stop with a message. So does a sweep whose profile isn't a circle round 0, 0.
+- Noise, conditions, and a `repeat` beside other profile lines are written with today's
+  numbers. The notes list each slider that stopped working.
+- Colours that change from place to place, roughness and metal stay behind.
 
 ## The live page
 

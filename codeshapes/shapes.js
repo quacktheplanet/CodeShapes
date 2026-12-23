@@ -1495,14 +1495,30 @@ function rotateAbout(v, axis, angle) {
 }
 // Parallel-transport frames; on a closed path the turn left over after going round is
 // spread evenly so the ends meet (as solids.py does).
+const add3 = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+// the unit directions a path arrives at and leaves each point by (solids._legs)
+function legs(points, closed) {
+  const n = points.length;
+  const out = points.map((p, i) => { const d = sub3(points[(i + 1) % n], p); return scale3(d, 1 / Math.max(norm3(d), 1e-12)); });
+  if (!closed) out[n - 1] = out[n - 2];
+  const into = out.map((_, i) => out[(i - 1 + n) % n]);
+  if (!closed) into[0] = out[0];
+  return [into, out];
+}
+// how much further a ring reaches, and which way, so a pipe keeps its width round a corner (solids._mitre)
+function mitre(points, closed) {
+  const [into, out] = legs(points, closed);
+  return into.map((a, i) => {
+    const half = norm3(add3(a, out[i])) / 2, across = sub3(out[i], a), len = norm3(across);
+    return len > 1e-9 ? [scale3(across, 1 / len), 1 / Math.max(half, 0.25) - 1] : [[0, 0, 0], 0];
+  });
+}
+
 function frames(points, closed = false) {
-  const n = points.length, tan = new Array(n);
-  if (closed) {
-    for (let i = 0; i < n; i++) tan[i] = sub3(points[(i + 1) % n], points[(i - 1 + n) % n]);
-  } else {
-    tan[0] = sub3(points[1], points[0]);
-    tan[n - 1] = sub3(points[n - 1], points[n - 2]);
-    for (let i = 1; i < n - 1; i++) tan[i] = sub3(points[i + 1], points[i - 1]);
+  const n = points.length, tan = new Array(n), [into, out] = legs(points, closed);
+  for (let i = 0; i < n; i++) {            // halfway between the two runs, however long each is
+    tan[i] = add3(into[i], out[i]);
+    if (norm3(tan[i]) < 1e-9) tan[i] = out[i].slice();
   }
   for (let i = 0; i < n; i++) tan[i] = scale3(tan[i], 1 / Math.max(norm3(tan[i]), 1e-12));
   let seed = [0, 0, 1];
@@ -1515,9 +1531,11 @@ function frames(points, closed = false) {
     nrm = sub3(nrm, scale3(t1, dot3(nrm, t1)));
     return scale3(nrm, 1 / Math.max(norm3(nrm), 1e-12));
   };
-  for (let i = 1; i < n; i++) normal[i] = carry(normal[i - 1], tan[i - 1], tan[i]);
+  // by way of the run between them, or it would twist there
+  const along = (i, j) => carry(carry(normal[i], tan[i], out[i]), out[i], tan[j]);
+  for (let i = 1; i < n; i++) normal[i] = along(i - 1, i);
   if (closed) {
-    const back = carry(normal[n - 1], tan[n - 1], tan[0]);
+    const back = along(n - 1, 0);
     const phi = Math.atan2(dot3(cross3(back, normal[0]), tan[0]), dot3(back, normal[0]));
     for (let i = 1; i < n; i++) normal[i] = rotateAbout(normal[i], tan[i], phi * i / n);
   }
@@ -1545,6 +1563,7 @@ function sweep(profile, path, twist = 0, scaleEnd = 1, cap = true) {
   checkSize(rings, n);
   const [, normal, binormal] = frames(spine, loop);
   const steps = loop ? Array.from({ length: rings }, (_, r) => r / rings) : linspace(0, 1, rings);
+  const bends = mitre(spine, loop);
   const raw = new Float64Array(rings * n * 3);
   for (let r = 0; r < rings; r++) {
     const a = twist * Math.PI / 180 * steps[r], s = 1 + (scaleEnd - 1) * steps[r];
@@ -1553,7 +1572,9 @@ function sweep(profile, path, twist = 0, scaleEnd = 1, cap = true) {
       const px = points[j][0], py = points[j][1];
       const rx = (px * ca - py * sa) * s, ry = (px * sa + py * ca) * s;
       const o = 3 * (r * n + j);
-      for (let k = 0; k < 3; k++) raw[o + k] = spine[r][k] + rx * normal[r][k] + ry * binormal[r][k];
+      const off = [0, 1, 2].map((k) => rx * normal[r][k] + ry * binormal[r][k]);
+      const [across, extra] = bends[r], more = dot3(off, across) * extra;
+      for (let k = 0; k < 3; k++) raw[o + k] = spine[r][k] + (off[k] + more * across[k]);
     }
   }
   const solid = new Solid(raw, stitch(rings, n, loop, profile.closed), [], [], namesTraced(names, rings, n, loop));
@@ -1768,7 +1789,7 @@ function mirror(solid, axes) {
 const SINGLE_WORD = new Set(["axis", "around", "clockwise", "cap", "as"]);
 const KEYWORDS = {
   move: ["as", "round", "chamfer"], line: ["as", "round", "chamfer"], arc: ["radius", "steps", "clockwise", "as"], curve: ["x", "y", "z", "steps", "as"],
-  follow: ["from", "to", "steps", "as"], spline: ["steps", "as"], repeat: [], surface: ["around", "along", "cap"], displace: ["refine"], relax: ["strength", "keep"], drape: ["onto", "rounds", "gap", "floor"],
+  follow: ["from", "to", "steps", "as"], spline: ["steps", "as"], repeat: [], rect: ["at", "round", "chamfer"], circle: ["at"], gear: ["at", "backlash"], surface: ["around", "along", "cap"], displace: ["refine"], relax: ["strength", "keep"], drape: ["onto", "rounds", "gap", "floor"],
   helix: ["radius", "pitch", "turns", "steps", "start"],
   revolve: ["segments", "degrees", "angle", "axis", "cap"], extrude: ["depth", "steps", "axis", "taper", "cap", "round"],
   sweep: ["twist", "scale", "cap"], loft: ["steps", "axis", "cap"],
@@ -1777,6 +1798,7 @@ const KEYWORDS = {
   bevel: ["width", "segments", "shape", "angle"], at: [], mirror: [],
 };
 const PART_MODES = ["add", "subtract", "intersect"];
+const OUTLINE_WORDS = ["rect", "circle", "gear"];      // a whole closed profile in one line
 const PROFILE_WORDS = ["move", "line", "arc", "curve", "follow", "spline", "repeat", "close", "shell"];
 const PATH_WORDS = ["move", "line", "curve", "follow", "spline", "repeat", "helix"];
 const REPEAT_WORDS = ["move", "line", "arc", "curve", "follow", "spline", "repeat", "helix"];
@@ -2292,6 +2314,49 @@ class Shape {
   }
 }
 
+// a gear with involute teeth (language.py's _gear_ops, which explains the maths)
+const GEAR_FLANK = 6, GEAR_COS = 0.9396926207859084, GEAR_INV = 0.014904383867336446;
+function gearOps(teeth, module, x, y, backlash, line) {
+  const n = `floor((${teeth}) + 0.5)`, m = `(${module})`;
+  const foot = `sqrt(max((1 - 2.5 / ${n}) / ${GEAR_COS}, 1) ** 2 - 1)`, tip = `sqrt(((1 + 2 / ${n}) / ${GEAR_COS}) ** 2 - 1)`;
+  const half = `pi / (2 * ${n}) + ${GEAR_INV}` + (backlash !== undefined ? ` - (${backlash}) / (${m} * ${n})` : "");
+  const point = (k, side, root = false) => {
+    const s = `(${foot} + (${tip} - ${foot}) * ${k} / ${GEAR_FLANK})`;
+    const r = root ? `${m} * (${n} / 2 - 1.25)` : `${m} * ${n} / 2 * ${GEAR_COS} * sqrt(1 + ${s} * ${s})`;
+    const a = `(gear_k * tau / ${n} ${side} (${half} - ${s} + atan(${s})))`;
+    return ["line", `(${x}) + ${r} * cos(${a}), (${y}) + ${r} * sin(${a})`, line];
+  };
+  const body = [point(0, "-", true)];
+  for (let k = 0; k <= GEAR_FLANK; k++) body.push(point(k, "-"));
+  for (let k = GEAR_FLANK; k >= 0; k--) body.push(point(k, "+"));
+  body.push(point(0, "+", true));
+  return [["repeat", `gear_k ${n}`, line, body], ["close", "", line]];
+}
+
+// `rect w, d [at x, y] [round r | chamfer c]` or `circle r [at x, y]`, written out as the
+// profile lines it stands for (language.py's _outline does the same)
+function outlineOps(word, rest, line) {
+  const [pos, named] = splitArgs(rest, KEYWORDS[word]);
+  let centre = named.at !== undefined ? commas(named.at.trim()) : ["0", "0"];
+  if (centre.length === 1 && centre[0].trim().startsWith("(")) centre = commas(centre[0].trim().slice(1, -1));
+  if (centre.length !== 2) fail(line, `${word} goes \`at x, y\`: two numbers`);
+  const [x, y] = centre.map((c) => c.trim());
+  if (word === "gear") {
+    if (pos.length !== 2) fail(line, "gear needs its teeth and its module (tooth size), e.g. `gear 18, 0.002`: it comes out teeth * module across, halfway up the teeth");
+    return gearOps(pos[0], pos[1], x, y, named.backlash, line);
+  }
+  if (word === "circle") {
+    if (pos.length !== 1) fail(line, "circle needs its radius, e.g. `circle 0.02` or `circle 0.02 at 0.05, 0`");
+    const r = pos[0];
+    return [["move", `(${x}) + (${r}), ${y}`, line],
+      ["curve", `x = (${x}) + (${r}) * cos(t * tau)  y = (${y}) + (${r}) * sin(t * tau)`, line], ["close", "", line]];
+  }
+  if (pos.length !== 2) fail(line, "rect needs a width and a depth, e.g. `rect 0.1, 0.06 round 0.008`");
+  const [w, d] = pos, corner = ["round", "chamfer"].filter((k) => named[k] !== undefined).map((k) => ` ${k} ${named[k]}`).join("");
+  return [["-", "-"], ["+", "-"], ["+", "+"], ["-", "+"]].map(([sx, sy], k) =>
+    [k ? "line" : "move", `(${x}) ${sx} (${w}) / 2, (${y}) ${sy} (${d}) / 2${corner}`, line]).concat([["close", "", line]]);
+}
+
 function parse(source) {
   const params = [], parts = [], finish = [], lets = [], seen = new Set(), defs = {};
   let current = null, block = null, inFinish = false, detail = null, repeats = [];
@@ -2368,6 +2433,13 @@ function parse(source) {
       else if (flag) fail(line, `'${word}' takes nothing after it` + (word === "profile" ? " except `keep`" : ""));
       return;
     }
+    if (OUTLINE_WORDS.includes(word)) {
+      if (block && block[0] === "profile" && !block[1].length)
+        fail(line, `'${word}' is a whole outline by itself: leave out the \`profile\` line above it`);
+      current[2].push(["profile", outlineOps(word, rest, line), line]);
+      block = null; repeats = [];
+      return;
+    }
     if (PROFILE_WORDS.includes(word) || PATH_WORDS.includes(word)) {
       if (!block) fail(line, `'${word}' belongs inside a \`profile\` or \`path\` block`);
       const allowed = block[0] === "profile" ? PROFILE_WORDS : PATH_WORDS;
@@ -2383,7 +2455,7 @@ function parse(source) {
     }
     if (SOLID_WORDS.includes(word)) { current[2].push([word, rest, line]); block = null; return; }
     fail(line, `'${word}' is not a shape command. Try: param, let, def, detail, part, finish, profile, path, ` +
-      Array.from(new Set(PROFILE_WORDS.concat(PATH_WORDS, SOLID_WORDS))).sort().join(", "));
+      Array.from(new Set(OUTLINE_WORDS.concat(PROFILE_WORDS, PATH_WORDS, SOLID_WORDS))).sort().join(", "));
   });
   if (!parts.length) throw new ShapeError("nothing to build: describe a profile and a revolve or extrude");
   const clash = Object.keys(defs).filter((n) => seen.has(n)).sort();
