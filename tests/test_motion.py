@@ -259,6 +259,85 @@ def test_stepped_particles_stay_out_of_what_they_collide_with():
     assert np.array_equal(again["position"], fresh["position"])
 
 
+BOWL = """
+def bowl(u, v) = (0.16 * sin(v * 1.25) * cos(u * tau), 0.16 * sin(v * 1.25) * sin(u * tau), 0.19 - 0.16 * cos(v * 1.25))
+part basin
+  surface bowl cap no
+part nozzle
+  circle 0.008
+  extrude 0.002
+  translate z 0.16
+particles water
+  count 2400
+  from nozzle
+  life 3
+  velocity 0.07 * (rand(1) - 0.5), 0.07 * (rand(2) - 0.5), 0.6
+  force 0, 0, -2.2
+  collide basin bounce 0.1
+  floor 0
+  fluid 0.006
+  water
+"""
+
+
+def _in_the_bowl(state):
+    """(the particles lying in the bowl, how many went through it): the bowl is part of a ball
+    0.16 across its radius, centred at 0, 0, 0.19, open above z = 0.14."""
+    p = state["position"][state["alive"]]
+    r = np.linalg.norm(p - [0, 0, 0.19], axis=1)
+    rim = 0.19 - 0.16 * np.cos(1.25)
+    through = (r > 0.168) & (p[:, 2] < rim) & (np.hypot(p[:, 0], p[:, 1]) < 0.15)
+    return p[(r < 0.166) & (p[:, 2] < rim)], int(through.sum())
+
+
+def test_fast_particles_do_not_step_over_a_thin_wall():
+    # falling at over a metre a second, a drop moves 2 to 3 cm a step: far more than the bowl is thick
+    fast = BOWL.replace("  fluid 0.006\n", "").replace("velocity 0.07", "velocity 0.3").replace("0.6\n  force", "1.1\n  force")
+    state = particles.System(parse(fast)).at(3.0)
+    pool, through = _in_the_bowl(state)
+    assert through == 0 and len(pool) > 1000
+    assert np.linalg.norm(state["velocity"], axis=1).max() * (1 / 48) > 0.02       # it really was that fast
+
+
+def test_a_fluid_piles_up_and_fills_where_plain_particles_lie_flat():
+    wet = particles.System(parse(BOWL))
+    assert not wet.pure and wet.lead == 0 and wet.rate == 96           # starts dry; four steps a frame
+    filled, through = _in_the_bowl(wet.at(3.0))
+    flat, _through = _in_the_bowl(particles.System(parse(BOWL.replace("  fluid 0.006\n", ""))).at(3.0))
+    assert through == 0 and len(filled) > 1700 and len(flat) > 1700
+    low, top = np.percentile(filled[:, 2], [5, 95])
+    assert np.ptp(np.percentile(flat[:, 2], [5, 95])) < 0.01           # one layer on the bottom
+    # this much water, at the spacing it asks for, is a pool about 3 cm deep in this bowl
+    depth = np.linspace(0, 0.11, 2000)
+    ideal = depth[np.searchsorted(np.pi * depth ** 2 * (3 * 0.16 - depth) / 3, len(filled) * 0.006 ** 3)]
+    assert 0.02 < ideal < 0.04 and 0.6 * ideal < top - 0.03 < 1.6 * ideal and top - low > 0.02
+    # and its top is level: the middle and the edge of the pool reach the same height
+    far = np.hypot(filled[:, 0], filled[:, 1])
+    middle, edge = np.percentile(filled[far < 0.04, 2], 90), np.percentile(filled[far > 0.06, 2], 90)
+    assert abs(middle - edge) < 0.012
+
+
+def test_settling_a_flow_stops_it_piling_up():
+    box = (np.zeros(3), 0.1, np.array([8, 8, 8]))
+    rng = np.random.default_rng(1)
+    where = rng.uniform(0.2, 0.6, (4000, 3))                             # a block of liquid in the middle of the box
+    going = np.stack([-(where[:, 0] - 0.4), -(where[:, 1] - 0.4), -(where[:, 2] - 0.4)], axis=1)      # all heading inward
+    tally = particles.spread(box, where, going, np.ones(4000, bool))
+    assert abs(tally[..., 3].sum() - 4000) < 1e-9                        # every particle is counted once
+    wall = np.zeros((8, 8, 8), bool)
+    flow, settled, wet, _held = particles.settle(box, tally, wall, 4000 / 64, 0.01, np.zeros((8, 8, 8)), rounds=400, ease=0.0)
+
+    def piling(f):
+        inner = (slice(1, -1),) * 3
+        return ((f[1:-1, 1:-1, 2:, 0] - f[1:-1, 1:-1, :-2, 0]) + (f[1:-1, 2:, 1:-1, 1] - f[1:-1, :-2, 1:-1, 1])
+                + (f[2:, 1:-1, 1:-1, 2] - f[:-2, 1:-1, 1:-1, 2]))[wet[inner]] / 0.2
+    deep = np.zeros_like(wet)
+    deep[3:5, 3:5, 3:5] = True                                           # cells with liquid on every side
+    assert wet[deep].all()
+    before = np.abs(flow[deep]).max()
+    assert before > 0.01 and np.abs(settled[deep]).max() < 0.2 * before  # squeezed from all sides, it stops
+
+
 def test_in_a_loop_the_last_frame_runs_into_the_first():
     looped = parse(STEPPED + "animate\n  length 3\n  loop\n")
     system = particles.System(looped)
@@ -333,7 +412,10 @@ for (const [key, c] of Object.entries(cases)) {
       uniforms: pr.uniforms, emitCount: pr.emitCount, sourceMoves: pr.sourceMoves, moving: shape.moving(),
       points: Array.from(table.points), normals: Array.from(table.normals), lines: pr.step.split("\n").length,
       clock: CS.particleClock(shape, pr, c.when) };
-    if (pr.collide) { const g = CS.distanceGrid(parts.find((p) => p.name === pr.collide).solid); one.grid = { low: g.low, cell: g.cell, data: Array.from(g.data) }; }
+    let g = null;
+    if (pr.collide) { g = CS.distanceGrid(parts.find((p) => p.name === pr.collide).solid); one.grid = { low: g.low, cell: g.cell, data: Array.from(g.data) }; }
+    if (pr.fluid) one.fluid = { low: pr.fluid.low, cell: pr.fluid.cell, cells: pr.fluid.cells, tiles: pr.fluid.tiles, atlas: pr.fluid.atlas, rest: pr.fluid.rest,
+      walls: Array.from(CS.fluidWalls(pr, g)), water: pr.water, sizeHint: pr.sizeHint };
     out[key] = one;
   } catch (e) { out[key] = { error: String(e.message), kind: e.constructor.name }; }
 }
@@ -361,7 +443,8 @@ def _node(cases):
 
 def test_the_browser_build_reads_particles_the_same_way():
     looped = STEPPED + "animate\n  length 3\n  loop\n  key push 0: 0.4, 1.5: 0.8, 3: 0.4\n"
-    cases = {"pure": {"source": FOUNTAIN, "values": {}, "when": 0.7},
+    cases = {"fluid": {"source": BOWL, "values": {}, "when": 0.5},
+             "pure": {"source": FOUNTAIN, "values": {}, "when": 0.7},
              "stepped": {"source": STEPPED, "values": {"push": 0.7}, "when": 0.7},
              "looped": {"source": looped, "values": {}, "when": -1.25}}
     got = _node(cases)
@@ -381,8 +464,18 @@ def test_the_browser_build_reads_particles_the_same_way():
         scope = shape.values({**case["values"], "time": case["when"]})
         assert mine["clock"]["time"] == scope["time"]
         assert all(mine["clock"]["s"][n] == scope[n] for n in mine["uniforms"])
+        if "fluid" in mine:
+            _apart, (low, cell, cells), rest = system.fluid
+            there = mine["fluid"]
+            assert np.allclose(there["low"], low, atol=1e-12) and there["cell"] == cell and there["cells"] == cells.tolist()
+            assert there["rest"] == rest and there["water"] is True and there["sizeHint"] == 0.004
+            wall = system._wall(case["values"], scope)
+            atlas = np.array(there["walls"]).reshape(there["atlas"][1], there["atlas"][0])
+            for z in range(cells[2]):                                   # the atlas is the box's layers side by side
+                tile = atlas[cells[1] * (z // there["tiles"][0]):, cells[0] * (z % there["tiles"][0]):][:cells[1], :cells[0]]
+                assert np.array_equal(tile > 0.5, wall[z]), z
         if "grid" in mine:
-            low, cell, data = particles.distance_grid(system._parts(case["values"])["body"])
+            low, cell, data = particles.distance_grid(system._parts(case["values"])[system.spec["collide"][0]])
             assert np.allclose(mine["grid"]["low"], low, atol=1e-12) and np.allclose(mine["grid"]["cell"], cell, atol=1e-12)
             js = np.array(mine["grid"]["data"]).reshape(data.shape)
             assert np.abs(js[..., 3] - data[..., 3]).max() < 1e-6          # distances
@@ -400,6 +493,9 @@ def test_the_browser_build_names_the_same_line_for_a_mistake():
         "both": "part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  speed 1\n  velocity 0, 0, 1\n",
         "a point": "def at(t) = (t, t)\npart a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  size at(1)\n",
         "unknown function": "part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  size wobble(2)\n",
+        "a fluid with no spacing": "part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  fluid\n",
+        "a fluid 0 apart": "part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  fluid 0\n",
+        "water with something after it": "part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  water blue\n",
     }
     got = _node({key: {"source": source, "values": {}, "when": 0} for key, source in bad.items()})
     for key, source in bad.items():
@@ -430,6 +526,7 @@ def _local(package, path):
     ("plain maths of age", FOUNTAIN, 1.0, 5e-6),
     ("stepped, with drag, a part in the way and a floor", STEPPED, 1.0, 2e-4),
     ("a loop with a keyed slider", STEPPED + "animate\n  length 3\n  loop\n  key push 0: 0.4, 1.5: 0.8, 3: 0.4\n", 2.0, 2e-4),
+    ("a liquid, drawn as water, over its first quarter of a second", BOWL, 0.25, 1e-5),
 ])
 def test_the_page_moves_particles_where_numpy_does(name, source, when, close):
     """The page's shaders against the reference. `close` is how far 99 in 100 particles may be

@@ -558,6 +558,141 @@ void csInstance() {
   }
   csTint = cs_tint;
 }`;
+// ---- water: a `water` block's particles drawn as one surface ------------------------------
+// Each particle is drawn as a ball into a texture of how far away the nearest water is, and
+// again, added up, into one of how much water the eye looks through. The first is smoothed
+// (keeping edges where the depth jumps) until the balls run together, and a last pass over
+// the screen turns it into a surface: its slope from the depth, a mirror at grazing angles,
+// a highlight from the sun, and colour that deepens with thickness.
+const WATER_VS = `
+uniform float uPx;
+varying vec3 vEye;
+varying float vR;
+varying vec3 vTint;
+void main() {
+  csParticle(gl_VertexID);
+  vec4 mv = modelViewMatrix * vec4(cs_at.x, cs_at.z, -cs_at.y, 1.0);
+  vEye = mv.xyz; vR = 0.5 * cs_size; vTint = cs_tint;
+  gl_Position = cs_show && cs_size > 0.0 ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);
+  gl_PointSize = cs_size * uPx / max(-mv.z, 1e-6);
+}`;
+const WATER_BALL = `
+uniform mat4 uProj;
+varying vec3 vEye;
+varying float vR;
+varying vec3 vTint;
+void main() {
+  vec2 c = gl_PointCoord * 2.0 - 1.0;
+  float rr = dot(c, c);
+  if (rr > 1.0) discard;
+  float out_ = sqrt(1.0 - rr);
+  BODY
+}`;
+const WATER_DEPTH_FS = WATER_BALL.replace("BODY", `vec3 eye = vEye + vec3(c.x * vR, -c.y * vR, out_ * vR);
+  vec4 clip = uProj * vec4(eye, 1.0);
+  gl_FragDepth = clip.z / clip.w * 0.5 + 0.5;
+  gl_FragColor = vec4(-eye.z, vTint);`);
+const WATER_THICK_FS = WATER_BALL.replace("BODY", "gl_FragColor = vec4(2.0 * out_, 0.0, 0.0, 1.0);");
+const WATER_BLUR_FS = `#version 300 es
+precision highp float; precision highp sampler2D;
+uniform sampler2D tIn;
+uniform vec2 uDir, uTexel;
+uniform float uReach, uPxW;
+out vec4 oSmooth;
+void main() {
+  vec2 uv = gl_FragCoord.xy * uTexel;
+  vec4 mid = texture(tIn, uv);
+  if (mid.r <= 0.0) { oSmooth = vec4(0.0); return; }
+  float reach = clamp(uReach * uPxW / mid.r, 1.0, 32.0), total = 0.0;
+  vec4 sum = vec4(0.0);
+  for (int k = -16; k <= 16; k++) {
+    float t = float(k) / 16.0;
+    vec4 s = texture(tIn, uv + uDir * uTexel * (t * reach));
+    if (s.r <= 0.0) continue;
+    float jump = (s.r - mid.r) / uReach, w = exp(-3.0 * t * t - 0.12 * jump * jump);
+    sum += s * w; total += w;
+  }
+  oSmooth = sum / total;
+}`;
+const WATER_FINAL_VS = "varying vec2 vUv;\nvoid main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }";
+const WATER_FINAL_FS = `
+uniform sampler2D tSurf, tThick;
+uniform vec2 uTexel;
+uniform vec4 uLens;
+uniform mat4 uProj;
+uniform float uBack;
+uniform vec3 uSunView, uUpView, uSky, uHorizon, uGround;
+varying vec2 vUv;
+vec3 eyeAt(vec2 uv, float d) { vec2 ndc = uv * 2.0 - 1.0; return vec3((ndc.x + uLens.z) / uLens.x * d, (ndc.y + uLens.w) / uLens.y * d, -d); }
+void main() {
+  vec4 s = texture2D(tSurf, vUv);
+  float d = s.r;
+  if (d <= 0.0) discard;
+  vec3 p = eyeAt(vUv, d);
+  vec2 dx = vec2(uTexel.x, 0.0), dy = vec2(0.0, uTexel.y);
+  float l = texture2D(tSurf, vUv - dx).r, r = texture2D(tSurf, vUv + dx).r, b = texture2D(tSurf, vUv - dy).r, t = texture2D(tSurf, vUv + dy).r;
+  // the slope, from whichever neighbour on each side is nearer in depth (so an edge isn't smeared)
+  vec3 across = r > 0.0 && (l <= 0.0 || abs(r - d) < abs(d - l)) ? eyeAt(vUv + dx, r) - p : (l > 0.0 ? p - eyeAt(vUv - dx, l) : vec3(1.0, 0.0, 0.0));
+  vec3 upward = t > 0.0 && (b <= 0.0 || abs(t - d) < abs(d - b)) ? eyeAt(vUv + dy, t) - p : (b > 0.0 ? p - eyeAt(vUv - dy, b) : vec3(0.0, 1.0, 0.0));
+  vec3 n = normalize(cross(across, upward));
+  if (n.z < 0.0) n = -n;
+  vec3 V = normalize(-p), R = reflect(-V, n);
+  float mirror = 0.02 + 0.98 * pow(1.0 - max(dot(n, V), 0.0), 5.0), up = dot(R, uUpView), sun = max(dot(R, uSunView), 0.0);
+  vec3 sky = mix(uGround, mix(uHorizon, uSky, smoothstep(0.0, 0.9, up)), smoothstep(-0.3, 0.05, up));
+  float glint = pow(sun, 260.0) * 5.0 + pow(sun, 28.0) * 0.2;
+  float body = 1.0 - exp(-0.16 * texture2D(tThick, vUv).r);
+  vec3 inner = s.gba * mix(0.95, 0.45, body) * (0.65 + 0.35 * max(dot(n, uSunView), 0.0));
+  vec4 clip = uProj * vec4(eyeAt(vUv, d + uBack), 1.0);        // set back a little, so water lying against a wall doesn't show through it
+  gl_FragDepth = clip.z / clip.w * 0.5 + 0.5;
+  gl_FragColor = vec4(mix(inner, sky, mirror) + glint, clamp(mix(0.5 + 0.45 * body, 1.0, mirror) + glint, 0.0, 1.0));
+  #include <tonemapping_fragment>
+  #include <${OUT_CHUNK}>
+}`;
+const water = { depth: null, thick: null, a: null, b: null,
+  blur: new THREE.RawShaderMaterial({ vertexShader: QUAD_VS, fragmentShader: WATER_BLUR_FS, uniforms: { tIn: { value: null }, uDir: { value: new THREE.Vector2(1, 0) },
+    uTexel: { value: new THREE.Vector2() }, uReach: { value: 0.01 }, uPxW: { value: 1 } } }),
+  final: new THREE.ShaderMaterial({ vertexShader: WATER_FINAL_VS, fragmentShader: WATER_FINAL_FS, transparent: true, depthTest: true, depthWrite: true,
+    uniforms: { tSurf: { value: null }, tThick: { value: null }, uTexel: { value: new THREE.Vector2() }, uLens: { value: new THREE.Vector4() }, uProj: { value: camera.projectionMatrix }, uBack: { value: 0 },
+      uSunView: { value: new THREE.Vector3() }, uUpView: { value: new THREE.Vector3() },
+      uSky: { value: new THREE.Color(dark ? 0x25304a : 0x5f8fd8) }, uHorizon: { value: new THREE.Color(dark ? 0x1a2420 : 0xcfe0f2) }, uGround: { value: new THREE.Color(dark ? 0x0c100e : 0x6f6a60) } } }),
+  scene: new THREE.Scene() };
+water.screen = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), water.final);
+water.screen.frustumCulled = false; water.scene.add(water.screen);
+function drawWater() {
+  const wet = [...systems.values()].filter((sys) => sys.waterScene);
+  if (!wet.length) return;
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2()), k = Math.min(1, 720 / size.y);
+  const w = Math.max(2, Math.round(size.x * k)), h = Math.max(2, Math.round(size.y * k)), px = 1 / (2 * Math.tan(camera.fov * Math.PI / 360));
+  if (!water.depth || water.depth.width !== w || water.depth.height !== h) {
+    for (const t of [water.depth, water.thick, water.a, water.b]) if (t) t.dispose();
+    const make = (tw, th, type, filter, depthBuffer) => new THREE.WebGLRenderTarget(tw, th, { type, format: THREE.RGBAFormat, minFilter: filter, magFilter: filter, depthBuffer, stencilBuffer: false });
+    water.depth = make(w, h, THREE.FloatType, THREE.NearestFilter, true);
+    water.a = make(w, h, THREE.FloatType, THREE.NearestFilter, false); water.b = make(w, h, THREE.FloatType, THREE.NearestFilter, false);   // never blended across an edge: that would invent depths
+    water.thick = make(Math.max(1, w >> 1), Math.max(1, h >> 1), THREE.HalfFloatType, THREE.LinearFilter, false);
+  }
+  const f = water.final.uniforms, m = camera.projectionMatrix.elements, bu = water.blur.uniforms;
+  f.uLens.value.set(m[0], m[5], m[8], m[9]);
+  f.uSunView.value.copy(sun.position).normalize().transformDirection(camera.matrixWorldInverse);
+  f.uUpView.value.set(0, 1, 0).transformDirection(camera.matrixWorldInverse);
+  f.uTexel.value.set(1 / w, 1 / h); bu.uTexel.value.set(1 / w, 1 / h); bu.uPxW.value = h * px;
+  renderer.autoClear = false;
+  for (const sys of wet) {
+    emptied(water.depth);                                                  // how far away the nearest water is
+    sys.u.uPx.value = h * px; sys.object.material = sys.depthMat; renderer.render(sys.waterScene, camera);
+    emptied(water.thick);                                                  // how much water the eye looks through
+    sys.u.uPx.value = (h >> 1) * px; sys.object.material = sys.thickMat; renderer.render(sys.waterScene, camera);
+    bu.uReach.value = 2.2 * sys.program.sizeHint;
+    let from = water.depth;
+    for (let round = 0; round < 2; round++) {                              // smoothed, across then up, twice
+      bu.tIn.value = from.texture; bu.uDir.value.set(1, 0); pass(water.blur, water.a);
+      bu.tIn.value = water.a.texture; bu.uDir.value.set(0, 1); pass(water.blur, water.b);
+      from = water.b;
+    }
+    f.tSurf.value = water.b.texture; f.tThick.value = water.thick.texture; f.uBack.value = 0.4 * sys.program.sizeHint;
+    renderer.setRenderTarget(null); renderer.render(water.scene, quadCam);
+  }
+  renderer.autoClear = true;
+}
 function stateTarget(w, h) {
   const opts = { type: THREE.FloatType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false, stencilBuffer: false };
   const t = THREE.WebGLMultipleRenderTargets ? new THREE.WebGLMultipleRenderTargets(w, h, 2, opts) : new THREE.WebGLRenderTarget(w, h, Object.assign({ count: 2 }, opts));
@@ -570,6 +705,7 @@ function cellTarget(w, h, type) {
 function dropSystem(sys) {
   sparks.remove(sys.object);
   sys.object.geometry.dispose(); sys.object.material.dispose();
+  for (const m of [sys.depthMat, sys.thickMat]) if (m) m.dispose();
   for (const t of [sys.a, sys.b, sys.mid, sys.probeTarget, sys.tally, sys.want, sys.heldA, sys.heldB, sys.give]) if (t) t.dispose();
   for (const t of [sys.emitP, sys.emitN, sys.gridTex, sys.wallTex]) if (t) t.dispose();
   for (const m of [sys.stepMat, sys.kickMat, sys.moveMat, sys.pileMat, sys.pressMat, sys.giveMat]) if (m) m.dispose();
@@ -633,11 +769,18 @@ function syncParticles(parts) {
         const g = new THREE.BufferGeometry();
         g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * Math.max(pr.count, 1)), 3));
         g.setDrawRange(0, pr.count);
-        sys.object = new THREE.Points(g, new THREE.ShaderMaterial({ uniforms: u, vertexShader: pr.draw + POINT_VS, fragmentShader: POINT_FS,
+        if (pr.water) {                      // drawn as one surface, after everything else: see drawWater
+          u.uProj = { value: camera.projectionMatrix };
+          sys.depthMat = new THREE.ShaderMaterial({ uniforms: u, vertexShader: pr.draw + WATER_VS, fragmentShader: WATER_DEPTH_FS, blending: THREE.NoBlending });
+          sys.thickMat = new THREE.ShaderMaterial({ uniforms: u, vertexShader: pr.draw + WATER_VS, fragmentShader: WATER_THICK_FS, transparent: true, depthTest: false, depthWrite: false,
+            blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor });
+          sys.object = new THREE.Points(g, sys.depthMat);
+          sys.waterScene = new THREE.Scene(); sys.waterScene.add(sys.object);
+        } else sys.object = new THREE.Points(g, new THREE.ShaderMaterial({ uniforms: u, vertexShader: pr.draw + POINT_VS, fragmentShader: POINT_FS,
           transparent: true, depthWrite: !pr.glow, blending: pr.glow ? THREE.AdditiveBlending : THREE.NormalBlending }));
       }
       sys.object.frustumCulled = false; sys.object.name = "particles " + name;
-      sparks.add(sys.object);
+      if (!sys.waterScene) sparks.add(sys.object);
       systems.set(name, sys);
     }
     if (sys.set !== set) { sys.set = set; sys.fresh = true; }          // a slider moved: run them in again
@@ -785,6 +928,7 @@ function frame(now) {
   }
   try { runParticles(); } catch (e) { showError(e.message); }
   controls.update(); renderer.render(scene, camera);
+  drawWater();
 }
 // for checking: put the clock at a time, paused, and draw
 window.shapeTime = function (t) { setPlaying(false); clock.t = t; showTime(); if (clock.moving) build(); frame(performance.now()); return clock.t; };

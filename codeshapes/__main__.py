@@ -206,6 +206,8 @@ def cmd_check(args):
               f"stepped {system.rate:g} times a second" + (f", {system.lead} steps of run-in" if system.lead else ""))
               + (", born on " + ", ".join(system.spec["source"]) if system.spec["source"] else "")
               + (f", bouncing off {system.spec['collide'][0]}" if system.spec["collide"] else "")
+              + (", a liquid in a box of {} by {} by {} cells".format(*system.fluid[1][2]) if system.fluid else "")
+              + (", drawn as water" if system.spec["water"] else "")
               + (f", each drawn as {system.spec['shape']}" if system.spec["shape"] else ""))
     for part in parts:
         print(report.line(report.measure_solid(part.solid), label=f"part {part.name} ({part.mode}): "))

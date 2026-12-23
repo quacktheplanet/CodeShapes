@@ -1,6 +1,6 @@
-# Fountain: water thrown up from a spout, falling back into a bowl it can't pass through
-param push  0.9  0.3 1.6       # How hard the water leaves
-param drops 12000 1000 60000   # How many drops
+# Fountain: water thrown up from a spout that falls back, pools in the bowl and fills it
+param push  0.95 0.3 1.6       # How hard the water leaves
+param drops 14000 2000 60000   # How much water: past about 25000 the bowl overflows
 def bowl(u, v) = (0.16 * sin(v * 1.25) * cos(u * tau), 0.16 * sin(v * 1.25) * sin(u * tau), 0.19 - 0.16 * cos(v * 1.25))
 part basin
   surface bowl cap no
@@ -14,18 +14,20 @@ part spout
   extrude 0.13
   translate z 0.03
   color 0.5, 0.52, 0.56
+part nozzle
+  circle 0.008
+  extrude 0.002
+  translate z 0.16
+  color 0.3, 0.32, 0.36
 particles water
   count drops
-  from spout
-  life 1.6 + 0.8 * rand
-  velocity 0.12 * (rand(1) - 0.5) + 0.05 * nx, 0.12 * (rand(2) - 0.5) + 0.05 * ny, push * (0.85 + 0.3 * rand(3))
+  from nozzle
+  life 16                                 # each drop goes round again after this long, so the bowl takes 16 s to fill
+  velocity 0.07 * (rand(1) - 0.5), 0.07 * (rand(2) - 0.5), push * (0.9 + 0.2 * rand(3))
   force 0, 0, -2.2
-  drag 0.25
-  collide basin bounce 0.25
-  floor 0 bounce 0.2
-  size 0.0035
-  color 0.35, 0.6 + 0.2 * rand(5), 0.95
-  alpha 0.9
-animate
-  length 6
-  loop
+  collide basin bounce 0.1
+  floor 0 bounce 0.1
+  fluid 0.006                             # drops keep this far apart: they pile up instead of passing through each other
+  water                                   # drawn as one surface, not dots
+  size 0.01
+  color 0.25, 0.55, 0.85

@@ -3080,6 +3080,13 @@ function particleProgram(shape, name, values) {
     }
   }
   const lead = Math.max(0, Math.ceil(warm * rate - 1e-9)), uniforms = [...env.used].sort();
+  // about how big a particle is drawn (the first one, new-born), for a page that smooths them into a surface
+  let sizeHint = 0.01;
+  try {
+    const first = Object.assign({}, scope, { i: 0, rand: randOf(0, 0, seed), _fns: { rand: (k = 0) => randOf(0, k, seed) }, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, nx: 0, ny: 0, nz: 1, age: 0, life: 1, speed: 0 });
+    const said = evaluate(spec.size[0], first);
+    if (typeof said === "number" && said > 0 && isFinite(said)) sizeHint = said;
+  } catch (e) { sizeHint = 0.01; }
   const defines = [`#define CS_SEED ${seed}`, `#define CS_COUNT ${count}`, `#define CS_GRID ${GRID}`, `#define CS_EMIT_ROW ${EMIT_ROW}`]
     .concat(loop ? [`#define CS_LOOP ${glslNumber(loop)}`] : [], burst ? ["#define CS_BURST"] : [], pure ? ["#define CS_PURE"] : [],
       spec.collide ? ["#define CS_COLLIDE"] : [], spec.floor ? ["#define CS_FLOOR"] : [], spec.hasDrag ? ["#define CS_DRAG"] : []).join("\n");
@@ -3423,7 +3430,7 @@ void main() {
     source: spec.source, collide: spec.collide ? spec.collide[0] : null, uniforms, row: Math.max(1, Math.ceil(Math.sqrt(count))),
     emitCount: spec.source.length ? Math.min(EMIT_MAX, Math.max(EMIT_MIN, count)) : 1, emitRow: EMIT_ROW, grid: GRID, never: NEVER,
     sourceMoves: spec.source.some((n) => moving.includes(n)), collideMoves: !!spec.collide && moving.includes(spec.collide[0]),
-    common, step, draw, fixed, fluid, water: spec.water, floor: spec.floor ? wrapLine(spec.floor[2], () => number(spec.floor[0], scope, "floor")) : null };
+    common, step, draw, fixed, fluid, water: spec.water, sizeHint, floor: spec.floor ? wrapLine(spec.floor[2], () => number(spec.floor[0], scope, "floor")) : null };
 }
 // the box a fluid is worked out in (particles.py's fluid_box): {low, cell, cells: [x, y, z]}
 function fluidBox(solids, spacing) {

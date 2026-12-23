@@ -35,10 +35,22 @@ Shapes move. Time, scatter and particles, in the package and the browser build a
   `.glb` that plays (every frame a morph target; it passes the Khronos validator), or a file
   for each frame with `#` in the name. A `.ply` output writes the particles as a point cloud.
   `codeshapes check` reports what moves and how each particles block is worked out.
+- **Liquids.** `fluid 0.006` makes a block's particles keep that far apart: each step they
+  are shared out over a box of cells and the flow there is made one a liquid could have, so
+  water poured into a bowl collects, levels, fills it and spills over. In the test, 1,900
+  drops that lay in one 5 mm layer without it make a pool 3 cm deep with it. The page runs
+  the same steps on the graphics card and agrees with the reference to under a micrometre
+  over the first 24 steps; after that the two are compared as a whole.
+- **Water.** `water` draws a block's particles as one smooth surface, lit from its slope,
+  instead of dots.
+- **Fixed: fast particles went through thin walls.** A drop moving more than a wall's
+  thickness in one step stepped over it: in the fountain, 839 of about 2,000 landed drops
+  ended up under the bowl. Each step now looks along the particle's path, on a finer grid
+  (32 points across, not 24), and none do.
 - **Five examples**: `pulse`, `meadow`, `fountain`, `sparkler`, `confetti`.
 - Not done: moving shapes are rebuilt on the processor, not in a shader; a moving glTF has no
-  UVs; particles are drawn by the page only; the page still uses three.js 0.147 and WebGL 2;
-  there is no Blender side. See the roadmap.
+  UVs; particles are drawn by the page only; water doesn't bend light; the page still uses
+  three.js 0.147 and WebGL 2; there is no Blender side. See the roadmap.
 
 Also in this version, from the `partdown-export` branch:
 

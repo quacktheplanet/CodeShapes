@@ -102,8 +102,16 @@ These are the steps proposed in [design.md](design.md), in order.
   its own particle engine, and the two are not joined.
 - **The page uses WebGL 2** (three.js 0.147). WebGPU compute would need the particle shaders
   written a second time in three.js's own shading language.
-- **Collisions** are with one part, through a 24-point grid: fine features are rounded over
-  and a fast particle can end up to one cell inside. No particle-to-particle forces.
+- **Collisions** are with one part, through a 32-point grid: fine features are rounded over.
+- **A fluid is coarse.** Its box is two particles to a cell and 64 cells a side at most, the
+  flow is settled on cell middles (not the staggered grid a careful solver uses), and the
+  pressure is 30 rounds of averaging a step. It fills and levels; it doesn't make fine
+  splashes, thin sheets or surface tension, and its pool stands about a sixth higher than
+  it should. A fluid can't loop, and its particles are not checked one for one against the
+  reference past the first quarter second (the motion is chaotic), only as a whole.
+- **Water doesn't bend light.** The surface mirrors a made-up sky and takes a highlight from
+  the sun, and what is behind shows through by plain see-through. Spray is drawn as separate
+  balls. The surface is drawn at 720 lines at most and can show faint streaks.
 - **A part drawn at each particle** (`shape`) casts no shadow, and is not hidden when the shape
   has booleans that join it to others.
 - **Glow adds light,** so on the page's light background it washes out to white; it reads best

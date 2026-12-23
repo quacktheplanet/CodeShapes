@@ -7,6 +7,7 @@
       velocity nx * 0.3, ny * 0.3, 0.6
       force 0, 0, -2
       collide body bounce 0.3
+      fluid 0.006                       # a liquid: they keep this far apart, so they pile up and fill
       size 0.003 * (1 - age / life)     # how wide, in metres (with `shape`: how many times the part's size)
       color 1, 0.5 * (1 - age / life), 0.1
 

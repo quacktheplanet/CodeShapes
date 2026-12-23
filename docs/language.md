@@ -234,8 +234,10 @@ particles water
   drag 0.25
   collide basin bounce 0.25               # a part they can't pass through
   floor 0 bounce 0.2
-  size 0.0035                             # metres across
-  color 0.35, 0.6 + 0.2 * rand(5), 0.95
+  fluid 0.006                             # they keep this far apart: they pile up and fill the bowl
+  water                                   # drawn as one surface, not dots
+  size 0.01                               # metres across
+  color 0.25, 0.55, 0.85
 ```
 
 A `particles` block goes at the top level, like `finish`. Particles are not geometry: they
@@ -254,8 +256,10 @@ to Python as arrays.
 | `drag d` | how quickly it loses speed |
 | `floor z [bounce b]` | a level it can't go below |
 | `collide part [bounce b]` | a part it can't pass through |
+| `fluid d [sticky s]` | a liquid: particles sit about d apart when at rest, so they pile up, level out and fill what holds them. `sticky` (0 to 1, 0.1 if you don't say) is how much each goes along with those around it: higher is thicker |
 | `size maths` · `color r, g, b` · `alpha maths` | how it is drawn |
 | `glow` | drawn as light that adds up (sparks, fire) rather than as dots |
+| `water` | drawn as one smooth surface that mirrors the sky and catches the sun, tinted by `color`; give it a `size` near twice the `fluid` spacing so neighbours run together |
 | `shape part` | draw that part at every particle, its up along the way the particle is going; `size` is then how many times the part's own size (1 if you don't say). The part itself isn't drawn |
 | `seed s` · `substeps n` | a different set of random numbers · steps to each frame (2) |
 
@@ -274,7 +278,8 @@ having watched it. That gives two ways to work them out, chosen for you:
   or `collide`; forces that don't use where it is, how fast, or the clock), where it is at any
   age is one formula. Nothing is stepped or remembered: any time, in any order, exactly.
 - **Stepped.** Otherwise each is moved on `fps × substeps` times a second from where it was. A
-  stream is run in first, so it is already flowing at time 0.
+  stream is run in first, so it is already flowing at time 0 (except a `fluid`, which starts
+  dry).
 
 **Loops.** In a looping animation every life is trimmed a little so a whole number of them
 fits the loop. The last frame then runs into the first with nothing jumping, stepped or not.
@@ -286,10 +291,36 @@ all. `tests/test_motion.py` runs the page's shaders in headless Chrome against t
 reference: plain-maths particles agree to under a micrometre, and 99 in 100 stepped ones to
 under 0.2 mm (a bounce magnifies float rounding for the rest).
 
-**`collide`** feels the part through a grid of distances 24 points across, so particles stay
-out to within one cell of that grid (a twenty-fourth of the part's size), and features finer
+**`collide`** feels the part through a grid of distances 32 points across, so particles stay
+out to within one cell of that grid (about a thirtieth of the part's size), and features finer
 than that are rounded over. An open part (a bowl made with `cap no`) stops particles from both
-sides. A part that moves has its grid made again each time it changes, which is slow.
+sides, and is felt as a wall one cell thick. Each step looks along the way the particle came,
+in hops a third of a cell long (twelve at most), so a fast drop can't step over a thin wall
+unless it covers more than four cells in one step; `substeps` shortens the steps. A part that
+moves has its grid made again each time it changes, which is slow.
+
+**`fluid`** makes the particles a liquid. Plain particles pass through each other, so a
+thousand of them in a bowl lie in one layer on the bottom. A fluid's particles are shared out
+over a box of cells (two particles wide, 64 cells a side at most) each step. Where a cell is
+at least half full, the flow through it is made one a liquid could have: nothing piling up,
+nothing going into a wall or under the `floor`, and a squeeze beyond `d` apart let back out.
+Each particle then takes on how the flow at its own spot changed. Thinner than half full is
+spray, which just falls. So water poured into a bowl collects, rises with a level top and
+spills over the rim when there is too much.
+
+- A fluid starts dry and fills: it has no run-in, and a loop doesn't close.
+- Each particle is born again when its `life` is over, so `count / life` is how much pours in
+  each second, and the pool stops rising after one `life`.
+- It takes 4 steps a frame unless `substeps` says otherwise, and about 35 passes over the box
+  a step. A page still keeps up, because the box is small; in Python it is a few steps a second
+  for a few thousand particles.
+- The pool stands a little higher than that much water should (about a sixth, in the tests
+  here), and the box is only as fine as two particles, so thin films and small ripples aren't
+  there.
+
+**`water`** changes only how the page draws them. Every particle is drawn as a ball into a
+picture of how far away the nearest water is; that picture is smoothed until the balls run
+together; and the surface is lit from its slope. There is no bending of what is behind it yet.
 
 ## Finishing a part: displace, distance, relax, drape
 
