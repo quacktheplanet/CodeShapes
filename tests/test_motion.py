@@ -488,3 +488,61 @@ def test_export_takes_a_time():
     shape = parse(WAVE)
     still, later = export.build(shape), export.build(shape, {"time": 1.0})
     assert len(still.verts) == len(later.verts) and np.abs(still.verts - later.verts).max() > 1e-3
+
+
+def _glb(data):
+    import struct
+    size = struct.unpack("<I", data[12:16])[0]
+    doc, binary = json.loads(data[20:20 + size]), data[20 + size + 8:]
+
+    def read(k):
+        a = doc["accessors"][k]
+        view = doc["bufferViews"][a["bufferView"]]
+        width = {"VEC3": 3, "VEC2": 2, "SCALAR": 1}[a["type"]]
+        kind = np.float32 if a["componentType"] == 5126 else np.uint32
+        return np.frombuffer(binary, kind, a["count"] * width, view["byteOffset"]).reshape(-1, width)
+    return doc, read
+
+
+def test_an_animation_is_one_gltf_file_that_plays_every_frame():
+    shape = parse(WAVE.replace("fps 30", "fps 6"))
+    data, count, fps = export.animation(shape)
+    assert (count, fps) == (24, 6.0)                       # 4 s at 6 a second; the 25th frame is the first again
+    doc, read = _glb(data)
+    prims = doc["meshes"][0]["primitives"]
+    assert all(len(p["targets"]) == 23 for p in prims) and len(doc["meshes"][0]["weights"]) == 23
+    sampler = doc["animations"][0]["samplers"][0]
+    when, weights = read(sampler["input"]).ravel(), read(sampler["output"]).reshape(-1, 23)
+    assert np.allclose(when, np.arange(25) / 6) and doc["animations"][0]["channels"][0]["target"]["path"] == "weights"
+    assert not weights[0].any() and not weights[24].any() and all(weights[k, k - 1] == 1 and weights[k].sum() == 1 for k in range(1, 24))
+    # a frame from the file is that frame built fresh
+    body = prims[0]
+    moved = read(body["attributes"]["POSITION"]) + read(body["targets"][9]["POSITION"])
+    fresh = export.build(shape, {"frame": 10}).textured()[0]
+    want = {tuple(r) for r in np.round(np.stack([fresh[:, 0], fresh[:, 2], -fresh[:, 1]], 1).astype(np.float32), 5).tolist()}
+    assert {tuple(r) for r in np.round(moved, 5).tolist()} <= want
+    with pytest.raises(Exception, match="no `length`"):
+        export.animation(parse("part a\n  rect 0.1 + 0.01 * time, 0.1\n  extrude 0.1\n"))
+    data, count, _fps = export.animation(parse("part a\n  rect 0.1 + 0.01 * time, 0.1\n  extrude 0.1\n"), frames=(0, 5))
+    assert count == 6
+
+
+def test_the_command_line_writes_moments_frames_and_particles(tmp_path, capsys):
+    from codeshapes.__main__ import main
+    wave = tmp_path / "wave.shape"
+    wave.write_text(WAVE.replace("fps 30", "fps 6"))
+    assert main(["build", str(wave), "-o", str(tmp_path / "still.obj"), "--time", "1.5"]) == 0
+    assert main(["build", str(wave), "-o", str(tmp_path / "at_frame.obj"), "--frame", "9"]) == 0
+    assert (tmp_path / "still.obj").read_text() == (tmp_path / "at_frame.obj").read_text()
+    assert main(["build", str(wave), "-o", str(tmp_path / "wave.glb"), "--frames"]) == 0
+    assert main(["build", str(wave), "-o", str(tmp_path / "w_##.stl"), "--frames", "3", "5"]) == 0
+    assert sorted(p.name for p in tmp_path.glob("w_*.stl")) == ["w_03.stl", "w_04.stl", "w_05.stl"]
+    water = tmp_path / "water.shape"
+    water.write_text(STEPPED)
+    assert main(["build", str(water), "-o", str(tmp_path / "water.ply"), "--time", "0.5"]) == 0
+    assert (tmp_path / "water.ply").read_bytes().startswith(b"ply\nformat binary_little_endian")
+    assert main(["check", str(wave)]) == 0 and main(["check", str(water)]) == 0
+    said = capsys.readouterr().out
+    assert "moving parts: body, knob" in said and "keyed sliders: height" in said and "particles water: 3,000, stepped" in said
+    assert main(["build", str(wave), "-o", str(tmp_path / "x.obj"), "--frames"]) == 1          # one file has to be a .glb
+    assert main(["build", str(wave), "-o", str(tmp_path / "x.obj"), "--time", "1", "--frame", "2"]) == 1

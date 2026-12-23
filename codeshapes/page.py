@@ -357,6 +357,7 @@ function build() {
       const name = who >= 0 ? parts[who].name : "shape";
       const mesh = new THREE.Mesh(geometry({ verts: cut.verts, polygons: () => tris }), material(who >= 0 && parts[who].mode === "add" ? name : (parts.find((p) => p.mode === "add") || { name }).name));
       mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = name;
+      mesh.visible = !hiddenParts.has(name);
       holder.add(mesh);
     }
     faces = cut.tris.length / 3;
@@ -377,7 +378,7 @@ function build() {
     fill.position.set(centre.x - radius * 3, centre.y + radius, centre.z - radius * 2);
     const cam = sun.shadow.camera; cam.left = cam.bottom = -radius * 2; cam.right = cam.top = radius * 2;
     cam.near = radius * 0.1; cam.far = radius * 10; cam.updateProjectionMatrix();
-    if (!framed) { home(centre, radius); framed = true; }
+    if (!framed) { home(centre, radius * (shape.particles.length ? 1.6 : 1)); framed = true; }   // room for what flies
   }
   const ms = performance.now() - t0;
   if (clock.moving && clock.playing && window.shapeStats && !window.shapeStats.error) { window.shapeStats.ms = ms; window.shapeStats.time = clock.t; status.textContent = status.textContent.replace(/built in [\d.]+ ms/, "built in " + ms.toFixed(1) + " ms"); return; }

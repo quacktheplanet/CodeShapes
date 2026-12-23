@@ -864,7 +864,8 @@ def png_bytes(image):
 
 
 def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=DEFAULT_ROUGHNESS, metalness=DEFAULT_METAL,
-               uv="atlas", normal_map=None, occlusion_map=None, color_map=None, metal_rough_map=None):
+               uv="atlas", normal_map=None, occlusion_map=None, color_map=None, metal_rough_map=None,
+               poses=None, pose_times=None):
     """Binary glTF 2.0 (.glb): one mesh, a primitive and a material per part, with positions,
     normals and UVs. Metres, Y up (glTF's convention; shapes are written Z up). `colors` is
     {part name: (r, g, b)}, linear 0-1; a part not named there takes what the shape's own
@@ -874,7 +875,13 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=DEFAULT_ROUGHNE
     the whole shape: nothing overlaps, everything at one scale; see `atlas`) or "surface" (each
     surface fills the 0 to 1 square, as the commands made them). `normal_map` is a picture from
     `bake_normal_map` and `occlusion_map` one from `bake_occlusion`; they are stored in the
-    file and used by every material."""
+    file and used by every material.
+
+    `poses` makes the file move: the points of the same mesh at later moments (each the shape
+    of `mesh.textured()[0]`, so `uv` has to be "surface"), stored as morph targets, with one
+    animation that goes through them at `pose_times` (seconds; the first is the mesh as given,
+    and one time more than there are poses brings it back to the start, for a loop).
+    `animation()` builds all of that from a shape."""
     if uv not in ("atlas", "surface"):
         raise ExprError(f"uv is 'atlas' or 'surface', not {uv!r}")
     pictures = [(name, image) for name, image in (("color", color_map), ("metal and roughness", metal_rough_map),
@@ -885,6 +892,10 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=DEFAULT_ROUGHNE
         raise ExprError("baked maps are drawn in the atlas layout: leave uv as 'atlas'")
     points, uvs, tris, owner = mesh.atlas()[:4] if uv == "atlas" else mesh.textured()
     normals = smooth_normals(points, tris)
+    poses = [np.asarray(p, np.float64) for p in (poses or [])]
+    if poses and (uv != "surface" or any(p.shape != points.shape for p in poses)):
+        raise ExprError("poses are other moments of the same mesh, point for point, in the 'surface' UV layout")
+    pose_normals = [smooth_normals(p, tris) for p in poses]
     tangent = tangents(points, uvs, tris, normals) if normal_map is not None else None
     y_up = lambda a: np.stack([a[..., 0], a[..., 2], -a[..., 1]], axis=-1)
     chunks, views, accessors, primitives, materials = [], [], [], [], []
@@ -894,7 +905,9 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=DEFAULT_ROUGHNE
         nonlocal offset
         data = np.ascontiguousarray(array).tobytes()
         pad = (-len(data)) % 4
-        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(data), "target": target})
+        views.append({"buffer": 0, "byteOffset": offset, "byteLength": len(data)})
+        if target:
+            views[-1]["target"] = target
         entry = {"bufferView": len(views) - 1, "componentType": 5126 if array.dtype == np.float32 else 5125,
                  "count": len(array), "type": kind}
         if bounds:
@@ -939,6 +952,11 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=DEFAULT_ROUGHNE
             "TEXCOORD_0": add(texcoord.astype(np.float32), "VEC2", 34962)},
             "indices": add(index.reshape(-1).astype(np.uint32), "SCALAR", 34963),
             "material": len(materials) - 1})
+        if poses:
+            primitives[-1]["targets"] = [
+                {"POSITION": add(y_up(pose[source] - points[source]).astype(np.float32), "VEC3", 34962, bounds=True),
+                 "NORMAL": add(y_up((turned[owner == who] - n).reshape(-1, 3)[first]).astype(np.float32), "VEC3", 34962)}
+                for pose, turned in zip(poses, pose_normals)]
         if tangent is not None:
             mine_t = tangent[owner == who].reshape(-1, 4)[first]
             turned = np.concatenate([y_up(mine_t[:, :3]), mine_t[:, 3:]], axis=1)
@@ -947,6 +965,19 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=DEFAULT_ROUGHNE
                 "nodes": [{"mesh": 0, "name": "shape"}], "meshes": [{"name": "shape", "primitives": primitives}],
                 "materials": materials, "accessors": accessors, "bufferViews": views,
                 "buffers": [{"byteLength": offset}]}
+    if poses:
+        when = np.asarray(pose_times if pose_times is not None else np.arange(len(poses) + 1) / 24.0, np.float32)
+        if len(when) not in (len(poses) + 1, len(poses) + 2):
+            raise ExprError("pose_times has one time for the mesh and one for each pose (and one more to close a loop)")
+        weights = np.zeros((len(when), len(poses)), np.float32)
+        for k in range(len(poses)):
+            weights[k + 1, k] = 1.0
+        document["meshes"][0]["weights"] = [0.0] * len(poses)
+        document["animations"] = [{"name": "shape", "samplers": [
+            {"input": add(when, "SCALAR", None, bounds=True), "output": add(weights.reshape(-1), "SCALAR", None),
+             "interpolation": "LINEAR"}], "channels": [{"sampler": 0, "target": {"node": 0, "path": "weights"}}]}]
+        accessors[document["animations"][0]["samplers"][0]["input"]].update(min=[float(when.min())], max=[float(when.max())])
+        document["buffers"][0]["byteLength"] = offset
     if pictures:
         document["images"], document["textures"] = [], []
         document["samplers"] = [{"magFilter": 9729, "minFilter": 9987, "wrapS": 33071, "wrapT": 33071}]
@@ -963,6 +994,46 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=DEFAULT_ROUGHNE
     binary = b"".join(chunks)
     return (struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(text) + 8 + len(binary))
             + struct.pack("<I4s", len(text), b"JSON") + text + struct.pack("<I4s", len(binary), b"BIN\0") + binary)
+
+
+def frames_of(shape, values=None, frames=None):
+    """The frame numbers to write and how many go by in a second: (first, last, fps, loops).
+    With no `frames` it is the whole `animate` block: every frame of its `length`, the last
+    left off when it loops (it is the first again)."""
+    values = {k: v for k, v in (values or {}).items() if k not in ("time", "frame")}
+    _t, _f, _p, length, fps, mode = shape.clock(values)
+    if frames is not None:
+        first, last = int(frames[0]), int(frames[1])
+        if last < first:
+            raise ExprError("the frames go from a first to a last: `--frames 0 48`")
+        return first, last, fps, False
+    if not length:
+        raise ExprError("this shape's animation has no `length`, so say which frames: `--frames 0 48`")
+    loops = mode == "loop"
+    return 0, max(int(round(length * fps)) - (1 if loops else 0), 0), fps, loops
+
+
+def animation(shape, values=None, frames=None, colors=None):
+    """A shape's animation as one binary glTF (.glb): the mesh at the first frame, every later
+    frame as a morph target, and an animation that plays them in order (a loop comes back to
+    the start). Blender, three.js, Unreal and Godot all play it. The mesh has to keep its
+    points from frame to frame, which it does unless a boolean cuts differently as it moves.
+    Returns (bytes, how many frames, fps)."""
+    values = {k: v for k, v in (values or {}).items() if k not in ("time", "frame")}
+    first, last, fps, loops = frames_of(shape, values, frames)
+    base = build(shape, {**values, "frame": first})
+    points, _uvs, tris, _owner = base.textured()
+    poses = []
+    for f in range(first + 1, last + 1):
+        mesh = build(shape, {**values, "frame": f})
+        moved, _u, t, _o = mesh.textured()
+        if moved.shape != points.shape or not np.array_equal(t, tris):
+            raise ExprError(f"at frame {f} the mesh has different faces from frame {first} (a cut lands differently "
+                            "as the shape moves), so it can't be one moving mesh: write a file for each frame "
+                            "instead, with # in the name (`-o wave_###.obj`)")
+        poses.append(moved)
+    when = [k / fps for k in range(len(poses) + 1 + (1 if loops and poses else 0))]
+    return gltf_bytes(base, colors, uv="surface", poses=poses, pose_times=when), len(poses) + 1, fps
 
 
 def write(mesh, path, scale=None, colors=None, uv="atlas", normal_map=None, occlusion_map=None,
