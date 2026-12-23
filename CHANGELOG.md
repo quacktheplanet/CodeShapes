@@ -42,8 +42,8 @@ Shapes move. Time, scatter and particles, in the package and the browser build a
 
 Also in this version, from the `partdown-export` branch:
 
-- **CAD export.** `codeshapes build knob.shape -o knob.part` writes the shape in Partdown, for
-  Claude's 3D Builds, with sliders kept live. A shape that moves is written as it stands at
+- **CAD export.** `codeshapes build knob.shape -o knob.part` writes the shape as a true solid,
+  in Partdown (a text CAD format), with sliders kept live. A shape that moves is written as it stands at
   one moment; `scatter` stops with a message and particles stay behind.
 - **`rect`, `circle` and `gear`**: a whole outline in one line; `gear` has involute teeth.
 - **Fixed: sweeps were pinched at corners** and twisted between them. A pipe now keeps its full
