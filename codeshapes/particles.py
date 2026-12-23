@@ -40,7 +40,8 @@ from .language import WORD, ShapeError, _fail, _top_level_split, integer, split_
 
 MAX_COUNT = 2_000_000
 EMIT_MIN, EMIT_MAX = 1024, 65536      # how many birth places are laid out over the `from` parts
-GRID = 24                             # a `collide` part is felt through a grid this many points across
+GRID = 32                             # a `collide` part is felt through a grid this many points across
+HOPS = 12                             # at most this many looks along one step's path, so a wall isn't jumped
 NEVER = -1.0e9                        # "not born yet", where a life's number is kept
 DEFAULTS = {"life": "1", "size": "0.004", "alpha": "1", "seed": "0", "substeps": "2", "drag": "0"}
 # what a particle's own maths can use besides the sliders: where it is, how it moves, how old
@@ -349,6 +350,7 @@ class System:
         self._stamp[born] = lap[born]
         h = np.where(born, np.clip(age, 0.0, self.dt), self.dt)
         p, v = self._p, self._v
+        before = p
         names = self._own(scope, p, v, n0, age - h)
         pull = self._pull(names)
         p = p + v * h[:, None] + 0.5 * pull * (h * h)[:, None]     # exact while the pull is steady
@@ -357,11 +359,23 @@ class System:
             v = v * np.exp(-self._each(self.spec["drag"], names) * h)[:, None]
         if self.spec["collide"]:
             _name, bounce, line_no = self.spec["collide"]
-            out, far, inside = feel(self._collider(values), p)
-            size = np.sqrt((out * out).sum(axis=1))
-            hit = inside & (far < 0) & (size > 1e-9)
-            out = out / np.maximum(size, 1e-9)[:, None]
-            p = np.where(hit[:, None], p - out * far[:, None], p)
+            grid = self._collider(values)
+            # look along the way it came, in hops no longer than a third of a cell, and stop
+            # at the first one inside: a fast particle can't step over a thin wall
+            move = p - before
+            hops = np.clip(np.ceil(np.sqrt((move * move).sum(axis=1)) / (float(grid[1].min()) / 3.0)), 1.0, HOPS)
+            hit = np.zeros(self.count, bool)
+            out, landed = np.zeros((self.count, 3)), p.copy()
+            for j in range(1, HOPS + 1):
+                look = before + move * (j / hops)[:, None]
+                way, far, inside = feel(grid, look)
+                size = np.sqrt((way * way).sum(axis=1))
+                now = ~hit & (j <= hops) & inside & (far < 0) & (size > 1e-9)
+                way = way / np.maximum(size, 1e-9)[:, None]
+                out = np.where(now[:, None], way, out)
+                landed = np.where(now[:, None], look - way * far[:, None], landed)
+                hit |= now
+            p = landed
             into = (v * out).sum(axis=1)
             back = hit & (into < 0)
             spring = 1.0 + self._each((bounce, line_no), names)

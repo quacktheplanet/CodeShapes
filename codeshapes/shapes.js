@@ -2759,7 +2759,7 @@ function parse(source) {
 // the numpy reference.
 const PARTICLE_WORDS = ["count", "from", "seed", "life", "burst", "velocity", "speed", "force", "drag", "floor", "collide", "size", "color", "alpha", "glow", "shape", "substeps"];
 const P_DEFAULTS = { life: "1", size: "0.004", alpha: "1", seed: "0", substeps: "2", drag: "0" };
-const P_MAX = 2000000, EMIT_MIN = 1024, EMIT_MAX = 65536, EMIT_ROW = 256, GRID = 24, NEVER = -1.0e9;
+const P_MAX = 2000000, EMIT_MIN = 1024, EMIT_MAX = 65536, EMIT_ROW = 256, GRID = 32, HOPS = 12, NEVER = -1.0e9;
 const P_MOVING = ["x", "y", "z", "vx", "vy", "vz", "age", "speed"];
 const P_OWN = { x: "cs_P.x", y: "cs_P.y", z: "cs_P.z", vx: "cs_V.x", vy: "cs_V.y", vz: "cs_V.z", nx: "cs_N.x", ny: "cs_N.y", nz: "cs_N.z",
   age: "cs_age", life: "cs_life", speed: "length(cs_V)", rand: "cs_rand", i: "float(cs_i)" };
@@ -3145,6 +3145,7 @@ ${common}
 #ifdef CS_COLLIDE
 uniform sampler3D tGrid;
 uniform vec3 uGridLow, uGridCell;
+uniform float uGridReach;
 bool csFeel(vec3 p, out vec3 outward, out float far) {
   vec3 local = (p - uGridLow) / uGridCell;
   float top = float(CS_GRID - 1);
@@ -3176,20 +3177,28 @@ void main() {
     cs_P = p; cs_V = v; cs_N = n0; cs_age = L.age - h;
     vec3 pull = csForce();
     float drag = csDrag(), bounce = csBounce(), level = csFloorAt(), floorBounce = csFloorBounce();
+    vec3 before = p;
     p += v * h + 0.5 * pull * h * h;
     v += pull * h;
 #ifdef CS_DRAG
     v *= exp(-drag * h);
 #endif
 #ifdef CS_COLLIDE
-    vec3 outward; float far;
-    if (csFeel(p, outward, far)) {
+    // look along the way it came, in hops no longer than a third of a cell, and stop at the
+    // first one inside: a fast particle can't step over a thin wall
+    vec3 move = p - before, outward;
+    float hops = clamp(ceil(length(move) / uGridReach), 1.0, ${HOPS}.0), far;
+    for (int j = 1; j <= ${HOPS}; j++) {
+      if (float(j) > hops) break;
+      vec3 look = before + move * (float(j) / hops);
+      if (!csFeel(look, outward, far)) continue;
       float size = length(outward);
       if (far < 0.0 && size > 1e-9) {
         outward /= size;
-        p -= outward * far;
+        p = look - outward * far;
         float into = dot(v, outward);
         if (into < 0.0) v -= outward * ((1.0 + bounce) * into);
+        break;
       }
     }
 #endif

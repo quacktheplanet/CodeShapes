@@ -585,7 +585,7 @@ function syncParticles(parts) {
       if (sys) dropSystem(sys);
       const u = { uWhen: { value: 0 }, uStart: { value: pr.start }, uLap: { value: 0 }, tEmitP: { value: null }, tEmitN: { value: null }, uEmitCount: { value: pr.emitCount },
         tPos: { value: null }, tVel: { value: null }, uRow: { value: pr.row }, uDt: { value: pr.dt }, uReset: { value: 0 }, tGrid: { value: null },
-        uGridLow: { value: new THREE.Vector3() }, uGridCell: { value: new THREE.Vector3(1, 1, 1) }, uAhead: { value: 0 }, uPx: { value: 1 }, uGlow: { value: pr.glow ? 1 : 0 }, uProbeRow: { value: pr.row } };
+        uGridLow: { value: new THREE.Vector3() }, uGridCell: { value: new THREE.Vector3(1, 1, 1) }, uGridReach: { value: 1 }, uAhead: { value: 0 }, uPx: { value: 1 }, uGlow: { value: pr.glow ? 1 : 0 }, uProbeRow: { value: pr.row } };
       for (const n of pr.uniforms) u["s_" + n] = { value: 0 };
       sys = { name, made, u, done: 0, fresh: true };
       if (!pr.pure) {
@@ -639,6 +639,7 @@ function syncParticles(parts) {
       sys.gridTex.format = THREE.RGBAFormat; sys.gridTex.type = THREE.FloatType; sys.gridTex.minFilter = sys.gridTex.magFilter = THREE.NearestFilter;
       sys.gridTex.unpackAlignment = 1; sys.gridTex.needsUpdate = true;
       sys.u.tGrid.value = sys.gridTex; sys.u.uGridLow.value.fromArray(grid.low); sys.u.uGridCell.value.fromArray(grid.cell);
+      sys.u.uGridReach.value = Math.min(grid.cell[0], grid.cell[1], grid.cell[2]) / 3;
       if (sys.wall && !pr.collideMoves) sys.fresh = true;
       sys.wall = by.get(pr.collide);
     }
