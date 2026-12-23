@@ -10,7 +10,7 @@ relax, drape). Sliders are part of the text, so one file is a whole family of mo
     export.write(mesh, "knob.stl")                    # or .obj, or .glb with UVs
 
     from codeshapes import partdown
-    text, notes = partdown.convert(source)            # true CAD, for Claude's 3D Builds
+    text, notes = partdown.convert(source)            # CAD export: the shape as a true solid
 
     from codeshapes import page
     page.shape_page("knob.html", source)              # a live page with sliders

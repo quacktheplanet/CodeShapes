@@ -477,11 +477,11 @@ into the faces they were cut from). The live page cuts parts in the browser with
 as WebAssembly (`manifold-3d`), so the page shows the real model: same genus, triangle count,
 volume and area as Python.
 
-## True CAD, for 3D Builds
+## CAD export
 
-`codeshapes build knob.shape -o knob.part` writes the shape in Partdown, the CAD language of
-Claude's 3D Builds, in millimetres. There, arcs, holes and rounds are real curves instead of
-facets, the sliders still work, and the part can be stress tested or exported as STEP.
+`codeshapes build knob.shape -o knob.part` writes the shape as a CAD part, in
+Partdown (a text CAD format), in millimetres. There, arcs, holes and rounds are real curves
+instead of facets, the sliders still work, and the part can be stress tested or exported as STEP.
 From Python: `text, notes = partdown.convert(source)`.
 
 - `displace`, `relax`, `drape` and surfaces that close to a point only make sense for a mesh.

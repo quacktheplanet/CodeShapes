@@ -1,7 +1,7 @@
 """The command line.
 
     codeshapes build knob.shape -o knob.stl --set dia=0.04      (.stl, .obj or .glb)
-    codeshapes build knob.shape -o knob.part                    (true CAD, for 3D Builds)
+    codeshapes build knob.shape -o knob.part                    (CAD export)
     codeshapes build stone.shape -o stone.glb --bake 2048       (displace as a normal map)
     codeshapes build wave.shape -o wave.glb --frames            (the whole animation, in one file)
     codeshapes build wave.shape -o out/wave_###.obj --frames 0 48   (a file for each frame)

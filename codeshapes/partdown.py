@@ -1,5 +1,5 @@
-"""Write a shape as Partdown, the CAD language of Claude's 3D Builds, so one short text
-gives both a game mesh and a true solid.
+"""CAD export: write a shape as Partdown, a text CAD format, so one short text gives both
+a game mesh and a true solid.
 
     from codeshapes import parse, partdown
     text, notes = partdown.convert(open("gear.shape").read())
@@ -571,7 +571,7 @@ class _Writer:
         grow = (lambda t: t) if scale == "1" else (lambda t: f"({t}) * ({scale})")
         if word == "circle":
             out["circle"] = tuple(self.value(grow(t)) for t in (args[0][0], args[1], args[2]))
-        if word == "gear":                      # 3D Builds draws its own, on the same curve
+        if word == "gear":                      # the CAD side draws its own, on the same curve
             (teeth, module), x, y, named = args
             self.count_sliders(teeth)
             play = self.value(grow(named["backlash"])) if named.get("backlash") else None
