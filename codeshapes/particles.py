@@ -7,7 +7,7 @@
       velocity nx * 0.3, ny * 0.3, 0.6
       force 0, 0, -2
       collide body bounce 0.3
-      size 0.003 * (1 - age / life)
+      size 0.003 * (1 - age / life)     # how wide, in metres (with `shape`: how many times the part's size)
       color 1, 0.5 * (1 - age / life), 0.1
 
     from codeshapes import parse, particles
@@ -70,8 +70,10 @@ def describe(shape, name=None):
     said = {word: (rest, line_no) for word, rest, line_no in lines if word != "force"}
     parts = [p[0] for p in shape.parts]
 
+    defaults = {**DEFAULTS, **({"size": "1"} if "shape" in said and "size" not in said else {})}
+
     def one(word):
-        rest, line_no = said.get(word, (DEFAULTS.get(word, ""), top))
+        rest, line_no = said.get(word, (defaults.get(word, ""), top))
         if not rest.strip() or len(_top_level_split(rest)) != 1:
             _fail(line_no, f"{word} takes one number")
         return rest.strip(), line_no
