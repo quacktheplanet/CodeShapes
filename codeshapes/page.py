@@ -564,12 +564,16 @@ function stateTarget(w, h) {
   t.maps = Array.isArray(t.texture) ? t.texture : t.textures;
   return t;
 }
+function cellTarget(w, h, type) {
+  return new THREE.WebGLRenderTarget(w, h, { type, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false, stencilBuffer: false });
+}
 function dropSystem(sys) {
   sparks.remove(sys.object);
   sys.object.geometry.dispose(); sys.object.material.dispose();
-  for (const t of [sys.a, sys.b, sys.probeTarget]) if (t) t.dispose();
-  for (const t of [sys.emitP, sys.emitN, sys.gridTex]) if (t) t.dispose();
-  if (sys.stepMat) sys.stepMat.dispose();
+  for (const t of [sys.a, sys.b, sys.mid, sys.probeTarget, sys.tally, sys.want, sys.heldA, sys.heldB, sys.give]) if (t) t.dispose();
+  for (const t of [sys.emitP, sys.emitN, sys.gridTex, sys.wallTex]) if (t) t.dispose();
+  for (const m of [sys.stepMat, sys.kickMat, sys.moveMat, sys.pileMat, sys.pressMat, sys.giveMat]) if (m) m.dispose();
+  if (sys.splat) { sys.splat.geometry.dispose(); sys.splat.material.dispose(); }
 }
 function syncParticles(parts) {
   hiddenParts.clear();
@@ -579,18 +583,36 @@ function syncParticles(parts) {
   for (const [name, sys] of systems) if (!names.includes(name)) { dropSystem(sys); systems.delete(name); }
   for (const name of names) {
     const pr = CodeShapes.particleProgram(shape, name, fixed());
-    const made = [pr.step, pr.draw, pr.count, pr.glow, pr.shape].join("\n"), set = JSON.stringify(pr.fixed);
+    const made = [pr.step, pr.draw, pr.count, pr.glow, pr.shape, pr.water, pr.fluid ? pr.fluid.kick + pr.fluid.move + pr.fluid.pile : ""].join("\n"), set = JSON.stringify(pr.fixed);
     let sys = systems.get(name);
     if (!sys || sys.made !== made) {
       if (sys) dropSystem(sys);
       const u = { uWhen: { value: 0 }, uStart: { value: pr.start }, uLap: { value: 0 }, tEmitP: { value: null }, tEmitN: { value: null }, uEmitCount: { value: pr.emitCount },
         tPos: { value: null }, tVel: { value: null }, uRow: { value: pr.row }, uDt: { value: pr.dt }, uReset: { value: 0 }, tGrid: { value: null },
-        uGridLow: { value: new THREE.Vector3() }, uGridCell: { value: new THREE.Vector3(1, 1, 1) }, uGridReach: { value: 1 }, uAhead: { value: 0 }, uPx: { value: 1 }, uGlow: { value: pr.glow ? 1 : 0 }, uProbeRow: { value: pr.row } };
+        uGridLow: { value: new THREE.Vector3() }, uGridCell: { value: new THREE.Vector3(1, 1, 1) }, uGridReach: { value: 1 }, uAhead: { value: 0 }, uPx: { value: 1 }, uGlow: { value: pr.glow ? 1 : 0 }, uProbeRow: { value: pr.row },
+        uBoxLow: { value: new THREE.Vector3() }, tWall: { value: null }, tTally: { value: null }, tWant: { value: null }, tHeld: { value: null }, tGive: { value: null } };
       for (const n of pr.uniforms) u["s_" + n] = { value: 0 };
       sys = { name, made, u, done: 0, fresh: true };
       if (!pr.pure) {
         sys.a = stateTarget(pr.row, pr.row); sys.b = stateTarget(pr.row, pr.row);
-        sys.stepMat = new THREE.RawShaderMaterial({ vertexShader: QUAD_VS, fragmentShader: pr.step, uniforms: u });
+        sys.stepMat = new THREE.RawShaderMaterial({ vertexShader: QUAD_VS, fragmentShader: pr.fluid ? pr.fluid.kick : pr.step, uniforms: u });
+      }
+      if (pr.fluid) {                        // a liquid: the particles are shared out over a box of cells between two half steps
+        const f = pr.fluid, pass = (code) => new THREE.RawShaderMaterial({ vertexShader: QUAD_VS, fragmentShader: code, uniforms: u });
+        sys.mid = stateTarget(pr.row, pr.row);
+        // sums are added up by blending, which every device can do into half floats; full floats need an extension
+        sys.tally = cellTarget(f.atlas[0], f.atlas[1], renderer.extensions.has("EXT_float_blend") ? THREE.FloatType : THREE.HalfFloatType);
+        for (const k of ["want", "heldA", "heldB", "give"]) sys[k] = cellTarget(f.atlas[0], f.atlas[1], THREE.FloatType);
+        sys.kickMat = sys.stepMat; sys.moveMat = pass(f.move); sys.pileMat = pass(f.pile); sys.pressMat = pass(f.press); sys.giveMat = pass(f.give);
+        const eight = new THREE.BufferGeometry();
+        eight.setAttribute("position", new THREE.BufferAttribute(new Uint8Array(8 * Math.max(pr.count, 1)), 1));
+        eight.setDrawRange(0, 8 * pr.count);
+        sys.splat = new THREE.Points(eight, new THREE.RawShaderMaterial({ vertexShader: f.splatVertex, fragmentShader: f.splatFragment, uniforms: u, transparent: true,
+          depthTest: false, depthWrite: false, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+          blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor }));
+        sys.splat.frustumCulled = false;
+        sys.splatScene = new THREE.Scene(); sys.splatScene.add(sys.splat);
+        u.uBoxLow.value.fromArray(f.low);
       }
       if (pr.shape) {
         const mat = new THREE.MeshStandardMaterial({ color: lin(data.colors[pr.shape] || data.color), roughness: data.roughness, metalness: data.metalness, side: THREE.DoubleSide });
@@ -634,6 +656,7 @@ function syncParticles(parts) {
     }
     if (pr.collide && sys.wall !== by.get(pr.collide)) {
       const grid = CodeShapes.distanceGrid(by.get(pr.collide));
+      sys.gridData = grid;
       if (sys.gridTex) sys.gridTex.dispose();
       sys.gridTex = new THREE.Data3DTexture(grid.data, grid.across, grid.across, grid.across);
       sys.gridTex.format = THREE.RGBAFormat; sys.gridTex.type = THREE.FloatType; sys.gridTex.minFilter = sys.gridTex.magFilter = THREE.NearestFilter;
@@ -642,6 +665,12 @@ function syncParticles(parts) {
       sys.u.uGridReach.value = Math.min(grid.cell[0], grid.cell[1], grid.cell[2]) / 3;
       if (sys.wall && !pr.collideMoves) sys.fresh = true;
       sys.wall = by.get(pr.collide);
+    }
+    if (pr.fluid && (!sys.wallTex || sys.wallOf !== sys.wall || sys.wallFloor !== pr.floor)) {       // the cells that are inside something solid
+      if (sys.wallTex) sys.wallTex.dispose();
+      sys.wallTex = new THREE.DataTexture(CodeShapes.fluidWalls(pr, pr.collide ? sys.gridData : null), pr.fluid.atlas[0], pr.fluid.atlas[1], THREE.RedFormat, THREE.FloatType);
+      sys.wallTex.minFilter = sys.wallTex.magFilter = THREE.NearestFilter; sys.wallTex.needsUpdate = true;
+      sys.u.tWall.value = sys.wallTex; sys.wallOf = sys.wall; sys.wallFloor = pr.floor;
     }
     if (pr.shape) {
       hiddenParts.add(pr.shape);
@@ -654,18 +683,45 @@ function setClockUniforms(sys, when) {
   sys.u.uWhen.value = c.when; sys.u.uLap.value = c.lap;
   for (const n of sys.program.uniforms) sys.u["s_" + n].value = c.s[n];
 }
+function pass(material, into) { quad.material = material; renderer.setRenderTarget(into); renderer.render(quadScene, quadCam); }
+const wasColor = new THREE.Color();
+function emptied(target) {                   // to all zeros, whatever the page's own clear colour is
+  const alpha = renderer.getClearAlpha();
+  renderer.getClearColor(wasColor);
+  renderer.setRenderTarget(target); renderer.setClearColor(0x000000, 0); renderer.clear(); renderer.setClearColor(wasColor, alpha);
+}
 function stepSystem(sys, reset) {
-  const pr = sys.program;
+  const pr = sys.program, u = sys.u;
   if (!reset) setClockUniforms(sys, pr.start + (sys.done + 1) * pr.dt);
-  sys.u.uReset.value = reset ? 1 : 0;
-  sys.u.tPos.value = sys.a.maps[0]; sys.u.tVel.value = sys.a.maps[1];
-  quad.material = sys.stepMat;
-  renderer.setRenderTarget(sys.b); renderer.render(quadScene, quadCam); renderer.setRenderTarget(null);
+  u.uReset.value = reset ? 1 : 0;
+  u.tPos.value = sys.a.maps[0]; u.tVel.value = sys.a.maps[1];
+  if (pr.fluid && !reset) {
+    pass(sys.kickMat, sys.mid);                                            // push every particle
+    u.tPos.value = sys.mid.maps[0]; u.tVel.value = sys.mid.maps[1];
+    emptied(sys.tally);                                                    // share them out over the box, adding up
+    renderer.autoClear = false; renderer.render(sys.splatScene, quadCam); renderer.autoClear = true;
+    u.tTally.value = sys.tally.texture;
+    pass(sys.pileMat, sys.want);                                           // how fast each cell is piling up
+    u.tWant.value = sys.want.texture;
+    for (let k = 0; k < pr.fluid.rounds; k++) {                            // the pressure that cancels it
+      u.tHeld.value = sys.heldA.texture;
+      pass(sys.pressMat, sys.heldB);
+      const h = sys.heldA; sys.heldA = sys.heldB; sys.heldB = h;
+    }
+    u.tHeld.value = sys.heldA.texture;
+    pass(sys.giveMat, sys.give);                                           // the flow gives way
+    u.tGive.value = sys.give.texture;
+    pass(sys.moveMat, sys.b);                                              // and every particle takes that on and moves
+  } else {
+    pass(sys.stepMat, sys.b);
+    if (pr.fluid) for (const t of [sys.heldA, sys.heldB]) emptied(t);
+  }
+  renderer.setRenderTarget(null);
   const was = sys.a; sys.a = sys.b; sys.b = was;
-  sys.u.tPos.value = sys.a.maps[0]; sys.u.tVel.value = sys.a.maps[1];
+  u.tPos.value = sys.a.maps[0]; u.tVel.value = sys.a.maps[1];
   if (!reset) sys.done++;
 }
-const MOST_STEPS = 1500;                     // in one frame; a long run-in is spread over a few
+const MOST_STEPS = 1500, MOST_FLUID_STEPS = 48;      // in one frame; a long run-in is spread over a few
 function runParticles() {
   const size = renderer.getDrawingBufferSize(new THREE.Vector2());
   for (const sys of systems.values()) {
@@ -678,7 +734,7 @@ function runParticles() {
     if (pr.loop) want += pr.loop * Math.max(0, Math.ceil((now - pr.dt - want) / pr.loop));   // round the loop, never back
     else if (want < now - pr.dt) { stepSystem(sys, true); sys.done = 0; }
     const goal = Math.floor((want - pr.start) * pr.rate + 1e-6);
-    for (let k = 0; k < MOST_STEPS && sys.done < goal; k++) stepSystem(sys, false);
+    for (let k = 0; k < (pr.fluid ? MOST_FLUID_STEPS : MOST_STEPS) && sys.done < goal; k++) stepSystem(sys, false);
     if (sys.done === 0) setClockUniforms(sys, pr.start);
     const ahead = want - (pr.start + sys.done * pr.dt);
     sys.u.uAhead.value = ahead > 0 && ahead < 2 * pr.dt ? ahead : 0;       // drawn a little on from the last step, so motion is smooth
@@ -701,6 +757,15 @@ window.particleProbe = function (name) {
   renderer.setRenderTarget(null);
   sys.u.uAhead.value = was;
   return { name: sys.name, count: pr.count, pure: pr.pure, done: sys.done, behind: sys.behind || 0, when: sys.u.uWhen.value, where: Array.from(a.subarray(0, 4 * pr.count)), look: Array.from(b.subarray(0, 4 * pr.count)) };
+};
+
+// for checking a liquid: one of its cell textures ("tally", "want", "heldA", "give"), read back
+window.particleCells = function (which, name) {
+  const sys = systems.get(name || [...systems.keys()][0]);
+  if (!sys || !sys[which]) return null;
+  const t = sys[which], gl = renderer.getContext(), out = new Float32Array(4 * t.width * t.height);
+  renderer.setRenderTarget(t); gl.readPixels(0, 0, t.width, t.height, gl.RGBA, gl.FLOAT, out); renderer.setRenderTarget(null);
+  return { width: t.width, height: t.height, data: Array.from(out) };
 };
 
 function frame(now) {

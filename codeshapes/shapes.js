@@ -2757,9 +2757,10 @@ function parse(source) {
 // shader that writes the next state) and `draw` (what a vertex shader needs to place and
 // colour a particle). The page (page.py) runs them; tests/test_particles.py runs them against
 // the numpy reference.
-const PARTICLE_WORDS = ["count", "from", "seed", "life", "burst", "velocity", "speed", "force", "drag", "floor", "collide", "size", "color", "alpha", "glow", "shape", "substeps"];
+const PARTICLE_WORDS = ["count", "from", "seed", "life", "burst", "velocity", "speed", "force", "drag", "floor", "collide", "fluid", "size", "color", "alpha", "glow", "water", "shape", "substeps"];
 const P_DEFAULTS = { life: "1", size: "0.004", alpha: "1", seed: "0", substeps: "2", drag: "0" };
 const P_MAX = 2000000, EMIT_MIN = 1024, EMIT_MAX = 65536, EMIT_ROW = 256, GRID = 32, HOPS = 12, NEVER = -1.0e9;
+const FLUID_MAX = 64, WET = 0.5, ROUNDS = 30, EASE = 0.3;        // particles.py says what each is
 const P_MOVING = ["x", "y", "z", "vx", "vy", "vz", "age", "speed"];
 const P_OWN = { x: "cs_P.x", y: "cs_P.y", z: "cs_P.z", vx: "cs_V.x", vy: "cs_V.y", vz: "cs_V.z", nx: "cs_N.x", ny: "cs_N.y", nz: "cs_N.z",
   age: "cs_age", life: "cs_life", speed: "length(cs_V)", rand: "cs_rand", i: "float(cs_i)" };
@@ -2773,7 +2774,7 @@ function describeParticles(shape, name) {
   if (!block) throw new ShapeError(`no particles called '${name}' (there are: ${shape.particles.map((b) => b[0]).join(", ")})`);
   const [title, lines, top] = block, said = {}, parts = shape.parts.map((p) => p[0]);
   for (const [word, rest, line] of lines) if (word !== "force") said[word] = [rest, line];
-  const dflt = Object.assign({}, P_DEFAULTS, said.shape && !said.size ? { size: "1" } : {});
+  const dflt = Object.assign({}, P_DEFAULTS, said.shape && !said.size ? { size: "1" } : {}, said.fluid ? { substeps: "4" } : {});
   const one = (word) => {
     const [rest, line] = said[word] || [dflt[word] || "", top];
     if (!rest.trim() || commas(rest).length !== 1) fail(line, `${word} takes one number`);
@@ -2792,7 +2793,13 @@ function describeParticles(shape, name) {
   if (!said.count) fail(top, `particles '${title}' need a \`count\`: how many there are`);
   const out = { name: title, line: top, count: one("count"), seed: one("seed"), life: one("life"), size: one("size"), alpha: one("alpha"),
     substeps: one("substeps"), drag: one("drag"), glow: !!said.glow, source: [], burst: null, velocity: null, floor: null, collide: null,
-    shape: null, hasDrag: !!said.drag };
+    shape: null, hasDrag: !!said.drag, fluid: null, water: !!said.water };
+  if (said.water && said.water[0].trim()) fail(said.water[1], "`water` takes nothing after it");
+  if (said.fluid) {
+    const [pos, named] = splitArgs(said.fluid[0], ["sticky"]);
+    if (pos.length !== 1) fail(said.fluid[1], "fluid takes how far apart the particles sit when at rest: `fluid 0.006`");
+    out.fluid = [pos[0], named.sticky ?? "0.1", said.fluid[1]];
+  }
   if (said.glow && said.glow[0].trim()) fail(said.glow[1], "`glow` takes nothing after it");
   if (said.from) {
     out.source = namedParts(said.from[0], said.from[1], "from");
@@ -2829,7 +2836,7 @@ function describeParticles(shape, name) {
 }
 // whether these particles can be worked out directly from their age (particles.py's is_pure)
 function particlesArePure(shape, spec) {
-  if (spec.hasDrag || spec.floor || spec.collide) return false;
+  if (spec.hasDrag || spec.floor || spec.collide || spec.fluid) return false;
   const moving = shape.moving();
   if (spec.source.some((n) => moving.includes(n))) return false;
   const timed = shape.timed();
@@ -3061,7 +3068,7 @@ function particleProgram(shape, name, values) {
   if (burst) env.used.add("time");
   // the run-in: long enough that every particle has been born once before time 0
   let warm = 0;
-  if (!burst && !pure) {
+  if (!burst && !pure && !spec.fluid) {              // a fluid starts dry and fills
     if (loop) warm = loop;
     else {
       const few = Math.min(count, 1024), idx = Float64Array.from({ length: few }, (_, k) => k);
@@ -3072,7 +3079,7 @@ function particleProgram(shape, name, values) {
       warm = Math.min(most, 60);
     }
   }
-  const lead = Math.ceil(warm * rate - 1e-9), uniforms = [...env.used].sort();
+  const lead = Math.max(0, Math.ceil(warm * rate - 1e-9)), uniforms = [...env.used].sort();
   const defines = [`#define CS_SEED ${seed}`, `#define CS_COUNT ${count}`, `#define CS_GRID ${GRID}`, `#define CS_EMIT_ROW ${EMIT_ROW}`]
     .concat(loop ? [`#define CS_LOOP ${glslNumber(loop)}`] : [], burst ? ["#define CS_BURST"] : [], pure ? ["#define CS_PURE"] : [],
       spec.collide ? ["#define CS_COLLIDE"] : [], spec.floor ? ["#define CS_FLOOR"] : [], spec.hasDrag ? ["#define CS_DRAG"] : []).join("\n");
@@ -3133,7 +3140,7 @@ void csBirth(float lap, out vec3 x0, out vec3 n0, out vec3 v0) {
   v0 = csVel();
 }
 `;
-  const step = `#version 300 es
+  const stepHead = `#version 300 es
 precision highp float; precision highp int; precision highp sampler2D; precision highp sampler3D;
 uniform sampler2D tPos, tVel;
 uniform int uRow;
@@ -3161,29 +3168,9 @@ bool csFeel(vec3 p, out vec3 outward, out float far) {
   return true;
 }
 #endif
-void main() {
-  ivec2 ij = ivec2(gl_FragCoord.xy);
-  int i = ij.y * uRow + ij.x;
-  if (uReset == 1) { oPos = vec4(0.0, 0.0, 0.0, ${glslNumber(NEVER)}); oVel = vec4(0.0); return; }
-  vec4 A = texelFetch(tPos, ij, 0), B = texelFetch(tVel, ij, 0);
-  if (i >= CS_COUNT) { oPos = A; oVel = B; return; }
-  csSet(i);
-  CsLife L = csTimetable();
-  vec3 p = A.xyz, v = B.xyz, x0, n0, v0;
-  float stamp = A.w, h = uDt;
-  csBirth(L.lap, x0, n0, v0);
-  if (L.alive && L.lap != stamp) { p = x0; v = v0; stamp = L.lap; h = clamp(L.age, 0.0, uDt); }
-  if (L.alive) {
-    cs_P = p; cs_V = v; cs_N = n0; cs_age = L.age - h;
-    vec3 pull = csForce();
-    float drag = csDrag(), bounce = csBounce(), level = csFloorAt(), floorBounce = csFloorBounce();
-    vec3 before = p;
-    p += v * h + 0.5 * pull * h * h;
-    v += pull * h;
-#ifdef CS_DRAG
-    v *= exp(-drag * h);
-#endif
-#ifdef CS_COLLIDE
+`;
+  // what is in the way, after a particle has moved from `before` to `p`
+  const blocked = `#ifdef CS_COLLIDE
     // look along the way it came, in hops no longer than a third of a cell, and stop at the
     // first one inside: a fast particle can't step over a thin wall
     vec3 move = p - before, outward;
@@ -3204,12 +3191,190 @@ void main() {
 #endif
 #ifdef CS_FLOOR
     if (p.z < level) { p.z = level; if (v.z < 0.0) v.z = -v.z * floorBounce; }
+#endif`;
+  const born = `  ivec2 ij = ivec2(gl_FragCoord.xy);
+  int i = ij.y * uRow + ij.x;
+  if (uReset == 1) { oPos = vec4(0.0, 0.0, 0.0, ${glslNumber(NEVER)}); oVel = vec4(0.0, 0.0, 0.0, -1.0); return; }
+  vec4 A = texelFetch(tPos, ij, 0), B = texelFetch(tVel, ij, 0);
+  if (i >= CS_COUNT) { oPos = A; oVel = B; return; }
+  csSet(i);
+  CsLife L = csTimetable();
+  vec3 p = A.xyz, v = B.xyz, x0, n0, v0;
+  float stamp = A.w, h = uDt;
+  csBirth(L.lap, x0, n0, v0);`;
+  const step = `${stepHead}void main() {
+${born}
+  if (L.alive && L.lap != stamp) { p = x0; v = v0; stamp = L.lap; h = clamp(L.age, 0.0, uDt); }
+  if (L.alive) {
+    cs_P = p; cs_V = v; cs_N = n0; cs_age = L.age - h;
+    vec3 pull = csForce();
+    float drag = csDrag(), bounce = csBounce(), level = csFloorAt(), floorBounce = csFloorBounce();
+    vec3 before = p;
+    p += v * h + 0.5 * pull * h * h;
+    v += pull * h;
+#ifdef CS_DRAG
+    v *= exp(-drag * h);
+#endif
+${blocked}
+  }
+  oPos = vec4(p, stamp);
+  oVel = vec4(v, L.alive ? 0.0 : -1.0);
+}
+`;
+  // a liquid is stepped in two halves with the box in between: `kick` pushes each particle,
+  // `splat` shares them out over the box's cells, `pile`, `press` (many times) and `give`
+  // settle the flow there (particles.py's settle), and `move` hands that back and moves them
+  let fluid = null;
+  if (spec.fluid) {
+    const apart = wrapLine(spec.fluid[2], () => number(spec.fluid[0], scope, "fluid"));
+    if (!(apart > 0)) fail(spec.fluid[2], "fluid takes how far apart the particles sit when at rest, above 0: `fluid 0.006`");
+    const box = fluidBox(shape.buildParts(fixed).map((p) => p.solid), apart);
+    const tiles = [Math.ceil(Math.sqrt(box.cells[2])), 0];
+    tiles[1] = Math.ceil(box.cells[2] / tiles[0]);
+    const sticky = g(spec.fluid[1], spec.fluid[2]);
+    const boxHead = `uniform vec3 uBoxLow;
+uniform sampler2D tWall;
+const float BOX_CELL = ${glslNumber(box.cell)}, BOX_REST = ${glslNumber((box.cell / apart) ** 3)}, BOX_WET = ${glslNumber(WET)}, BOX_EASE = ${glslNumber(EASE)};
+const ivec3 BOX_CELLS = ivec3(${box.cells.join(", ")});
+const ivec2 BOX_TILES = ivec2(${tiles.join(", ")});
+bool inBox(ivec3 c) { return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, BOX_CELLS)); }
+ivec2 texelOf(ivec3 c) { return ivec2(c.x + BOX_CELLS.x * (c.z % BOX_TILES.x), c.y + BOX_CELLS.y * (c.z / BOX_TILES.x)); }
+ivec3 cellOf(ivec2 px) { ivec2 tile = px / BOX_CELLS.xy; return ivec3(px - tile * BOX_CELLS.xy, tile.y * BOX_TILES.x + tile.x); }
+bool wallAt(ivec3 c) { return inBox(c) && texelFetch(tWall, texelOf(c), 0).r > 0.5; }
+`;
+    const gridHead = `#version 300 es
+precision highp float; precision highp int; precision highp sampler2D;
+${boxHead}uniform sampler2D tTally;
+out vec4 oCell;
+vec4 tallyAt(ivec3 c) { return inBox(c) ? texelFetch(tTally, texelOf(c), 0) : vec4(0.0); }
+bool wetAt(ivec3 c) { return inBox(c) && !wallAt(c) && tallyAt(c).a >= BOX_WET * BOX_REST; }
+vec3 flowAt(ivec3 c) { vec4 t = tallyAt(c); return t.xyz / max(t.a, 1e-9); }
+const ivec3 SIDES[6] = ivec3[6](ivec3(1, 0, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0), ivec3(0, -1, 0), ivec3(0, 0, 1), ivec3(0, 0, -1));
+`;
+    fluid = { apart, low: box.low, cell: box.cell, cells: box.cells, tiles, atlas: [box.cells[0] * tiles[0], box.cells[1] * tiles[1]],
+      rest: (box.cell / apart) ** 3, rounds: ROUNDS,
+      kick: `${stepHead}void main() {
+${born}
+  if (L.alive && L.lap != stamp) { p = x0; v = v0; stamp = L.lap; h = clamp(L.age, 0.0, uDt); }
+  if (L.alive) {
+    cs_P = p; cs_V = v; cs_N = n0; cs_age = L.age - h;
+    v += csForce() * h;
+#ifdef CS_DRAG
+    v *= exp(-csDrag() * h);
 #endif
   }
   oPos = vec4(p, stamp);
+  oVel = vec4(v, L.alive ? h : -1.0);
+}
+`,
+      splatVertex: `#version 300 es
+precision highp float; precision highp int; precision highp sampler2D;
+uniform sampler2D tPos, tVel;
+uniform int uRow;
+${boxHead}out vec4 vSum;
+void main() {
+  int id = gl_VertexID / 8, corner = gl_VertexID % 8;
+  ivec2 ij = ivec2(id % uRow, id / uRow);
+  vec4 A = texelFetch(tPos, ij, 0), B = texelFetch(tVel, ij, 0);
+  vec3 local = (A.xyz - uBoxLow) / BOX_CELL - 0.5, base = floor(local), f = local - base;
+  ivec3 d = ivec3(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1), c = ivec3(base) + d;
+  vec3 each = mix(1.0 - f, f, vec3(d));
+  float w = each.x * each.y * each.z;
+  bool ok = B.w >= 0.0 && id < ${count} && inBox(c);
+  vec2 atlas = vec2(BOX_CELLS.xy * BOX_TILES);
+  gl_Position = ok ? vec4((vec2(texelOf(c)) + 0.5) / atlas * 2.0 - 1.0, 0.0, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
+  gl_PointSize = 1.0;
+  vSum = vec4(B.xyz * w, w);
+}
+`,
+      splatFragment: "#version 300 es\nprecision highp float;\nin vec4 vSum;\nout vec4 oCell;\nvoid main() { oCell = vSum; }\n",
+      // how fast each wet cell is piling up, less a share of any crowding: (that, wet or not)
+      pile: `${gridHead}uniform float uDt;
+void main() {
+  ivec3 c = cellOf(ivec2(gl_FragCoord.xy));
+  if (!wetAt(c)) { oCell = vec4(0.0); return; }
+  vec3 mine = flowAt(c);
+  float piling = 0.0;
+  for (int k = 0; k < 6; k++) {
+    ivec3 n = c + SIDES[k];
+    float own = mine[k / 2], through = wallAt(n) ? 0.0 : (wetAt(n) ? 0.5 * (own + flowAt(n)[k / 2]) : own);
+    piling += (k % 2 == 0 ? 1.0 : -1.0) * through;
+  }
+  oCell = vec4(piling / BOX_CELL - BOX_EASE * max(tallyAt(c).a / BOX_REST - 1.0, 0.0) / uDt, 1.0, 0.0, 0.0);
+}
+`,
+      // once round: each wet cell takes the average of its neighbours' pressure
+      press: `${gridHead}uniform sampler2D tWant, tHeld;
+void main() {
+  ivec3 c = cellOf(ivec2(gl_FragCoord.xy));
+  vec4 want = inBox(c) ? texelFetch(tWant, texelOf(c), 0) : vec4(0.0);
+  if (want.g < 0.5) { oCell = vec4(0.0); return; }
+  float total = 0.0, open = 0.0;
+  for (int k = 0; k < 6; k++) {
+    ivec3 n = c + SIDES[k];
+    if (wallAt(n)) continue;
+    open += 1.0;
+    if (inBox(n) && texelFetch(tWant, texelOf(n), 0).g > 0.5) total += texelFetch(tHeld, texelOf(n), 0).r;
+  }
+  oCell = vec4(open > 0.0 ? (total - BOX_CELL * BOX_CELL * want.r) / open : 0.0, 0.0, 0.0, 0.0);
+}
+`,
+      // the flow gives way down the slope of the pressure: (how each wet cell's flow changed, wet or not)
+      give: `${gridHead}uniform sampler2D tWant, tHeld;
+float heldAt(ivec3 n, float mine) {
+  if (wallAt(n)) return mine;
+  return inBox(n) && texelFetch(tWant, texelOf(n), 0).g > 0.5 ? texelFetch(tHeld, texelOf(n), 0).r : 0.0;
+}
+void main() {
+  ivec3 c = cellOf(ivec2(gl_FragCoord.xy));
+  if (!inBox(c) || texelFetch(tWant, texelOf(c), 0).g < 0.5) { oCell = vec4(0.0); return; }
+  float mine = texelFetch(tHeld, texelOf(c), 0).r;
+  vec3 slope = vec3(heldAt(c + SIDES[0], mine) - heldAt(c + SIDES[1], mine), heldAt(c + SIDES[2], mine) - heldAt(c + SIDES[3], mine),
+    heldAt(c + SIDES[4], mine) - heldAt(c + SIDES[5], mine)) / (2.0 * BOX_CELL);
+  oCell = vec4(-slope, 1.0);
+}
+`,
+      move: `${stepHead}${boxHead}uniform sampler2D tTally, tGive;
+float csSticky() { return ${sticky}; }
+void main() {
+  ivec2 ij = ivec2(gl_FragCoord.xy);
+  int i = ij.y * uRow + ij.x;
+  vec4 A = texelFetch(tPos, ij, 0), B = texelFetch(tVel, ij, 0);
+  if (i >= CS_COUNT || B.w < 0.0) { oPos = A; oVel = B; return; }
+  csSet(i);
+  CsLife L = csTimetable();
+  vec3 p = A.xyz, v = B.xyz, x0, n0, v0;
+  float h = B.w;
+  csBirth(L.lap, x0, n0, v0);
+  cs_P = p; cs_V = v; cs_N = n0; cs_age = L.age - h;
+  float bounce = csBounce(), level = csFloorAt(), floorBounce = csFloorBounce(), sticky = clamp(csSticky(), 0.0, 1.0);
+  vec3 local = (p - uBoxLow) / BOX_CELL - 0.5, base = floor(local), f = local - base, change = vec3(0.0), along = vec3(0.0);
+  float share = 0.0;
+  for (int k = 0; k < 8; k++) {
+    ivec3 d = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1), c = ivec3(base) + d;
+    if (!inBox(c)) continue;
+    vec4 gave = texelFetch(tGive, texelOf(c), 0);
+    if (gave.a < 0.5) continue;
+    vec3 each = mix(1.0 - f, f, vec3(d));
+    float w = each.x * each.y * each.z;
+    vec4 t = texelFetch(tTally, texelOf(c), 0);
+    change += w * gave.xyz;
+    along += w * (t.xyz / max(t.a, 1e-9) + gave.xyz);
+    share += w;
+  }
+  if (share > 1e-6) {
+    change /= share; along /= share;
+    v = (v + change) + (along - (v + change)) * sticky;
+  }
+  vec3 before = p;
+  p += v * h;
+${blocked}
+  oPos = vec4(p, A.w);
   oVel = vec4(v, 0.0);
 }
-`;
+`,
+    };
+  }
   // for a vertex shader: csParticle(i) leaves where it is (Z up), how fast, its size, colour and whether to show it
   const draw = `${common}
 #ifndef CS_PURE
@@ -3258,7 +3423,36 @@ void main() {
     source: spec.source, collide: spec.collide ? spec.collide[0] : null, uniforms, row: Math.max(1, Math.ceil(Math.sqrt(count))),
     emitCount: spec.source.length ? Math.min(EMIT_MAX, Math.max(EMIT_MIN, count)) : 1, emitRow: EMIT_ROW, grid: GRID, never: NEVER,
     sourceMoves: spec.source.some((n) => moving.includes(n)), collideMoves: !!spec.collide && moving.includes(spec.collide[0]),
-    common, step, draw, fixed };
+    common, step, draw, fixed, fluid, water: spec.water, floor: spec.floor ? wrapLine(spec.floor[2], () => number(spec.floor[0], scope, "floor")) : null };
+}
+// the box a fluid is worked out in (particles.py's fluid_box): {low, cell, cells: [x, y, z]}
+function fluidBox(solids, spacing) {
+  const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+  for (const s of solids) if (s && !s.empty) for (let i = 0; i < s.verts.length; i += 3) for (let k = 0; k < 3; k++) { low[k] = Math.min(low[k], s.verts[i + k]); high[k] = Math.max(high[k], s.verts[i + k]); }
+  const pad = 0.25 * Math.max(high[0] - low[0], high[1] - low[1], high[2] - low[2]) + 4 * spacing;
+  for (let k = 0; k < 3; k++) { low[k] -= pad; high[k] += pad; }
+  const cell = Math.max(2 * spacing, Math.max(high[0] - low[0], high[1] - low[1], high[2] - low[2]) / FLUID_MAX);
+  return { low, cell, cells: [0, 1, 2].map((k) => Math.min(Math.max(Math.ceil((high[k] - low[k]) / cell), 2), FLUID_MAX)) };
+}
+// which cells of a fluid's box are inside something solid (particles.py's System._wall): a Float32Array, one number a cell, laid out as the box's atlas
+function fluidWalls(program, grid) {
+  const { low, cell, cells, tiles, atlas } = program.fluid, out = new Float32Array(atlas[0] * atlas[1]);
+  for (let z = 0; z < cells[2]; z++) for (let y = 0; y < cells[1]; y++) for (let x = 0; x < cells[0]; x++) {
+    const at = [low[0] + cell * (x + 0.5), low[1] + cell * (y + 0.5), low[2] + cell * (z + 0.5)];
+    let wall = program.floor !== null && at[2] < program.floor;
+    if (!wall && grid) {
+      const top = grid.across - 1, local = at.map((v, k) => (v - grid.low[k]) / grid.cell[k]);
+      if (local.every((v) => v >= 0 && v <= top)) {
+        const base = local.map((v) => Math.min(Math.floor(v), top - 1)), f = local.map((v, k) => v - base[k]);
+        let far = 0;
+        for (let dz = 0; dz < 2; dz++) for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++)
+          far += (dx ? f[0] : 1 - f[0]) * (dy ? f[1] : 1 - f[1]) * (dz ? f[2] : 1 - f[2]) * grid.data[4 * (((base[2] + dz) * grid.across + base[1] + dy) * grid.across + base[0] + dx) + 3];
+        wall = far < 0;
+      }
+    }
+    if (wall) out[(y + cells[1] * Math.floor(z / tiles[0])) * atlas[0] + x + cells[0] * (z % tiles[0])] = 1;
+  }
+  return out;
 }
 // where the particles are born: {points, normals} as Float32Arrays of xyz0, a texture EMIT_ROW wide
 function emitTable(program, parts) {
@@ -4238,7 +4432,7 @@ function polygonsOf(cut) {
 }
 
 const CodeShapes = { parse, evaluate, splitArgs, ExprError, ShapeError, Solid, join, triangulate, combine, polygonsOf,
-  scatterPoints, describeParticles, particleProgram, emitTable, particleClock, distanceGrid, randOf };
+  scatterPoints, describeParticles, particleProgram, emitTable, particleClock, distanceGrid, fluidBox, fluidWalls, randOf };
 if (typeof module !== "undefined" && module.exports) module.exports = CodeShapes;
 else root.CodeShapes = CodeShapes;
 })(typeof self !== "undefined" ? self : this);

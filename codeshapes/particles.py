@@ -36,13 +36,17 @@ import numpy as np
 
 from . import solids
 from .expr import ExprError, _hash_u32, evaluate
-from .language import WORD, ShapeError, _fail, _top_level_split, integer, split_args
+from .language import WORD, ShapeError, _fail, _top_level_split, integer, number, split_args
 
 MAX_COUNT = 2_000_000
 EMIT_MIN, EMIT_MAX = 1024, 65536      # how many birth places are laid out over the `from` parts
 GRID = 32                             # a `collide` part is felt through a grid this many points across
 HOPS = 12                             # at most this many looks along one step's path, so a wall isn't jumped
 NEVER = -1.0e9                        # "not born yet", where a life's number is kept
+FLUID_MAX = 64                        # a `fluid` is felt through a grid at most this many cells a side
+WET = 0.5                             # a cell at least this full (of its particles at rest) is liquid; thinner is spray
+ROUNDS = 30                           # times round, finding the pressure, each step
+EASE = 0.3                            # the share of any squeeze let out each step
 DEFAULTS = {"life": "1", "size": "0.004", "alpha": "1", "seed": "0", "substeps": "2", "drag": "0"}
 # what a particle's own maths can use besides the sliders: where it is, how it moves, how old
 OWN = ("x", "y", "z", "vx", "vy", "vz", "nx", "ny", "nz", "age", "life", "speed", "rand", "i")
@@ -71,7 +75,8 @@ def describe(shape, name=None):
     said = {word: (rest, line_no) for word, rest, line_no in lines if word != "force"}
     parts = [p[0] for p in shape.parts]
 
-    defaults = {**DEFAULTS, **({"size": "1"} if "shape" in said and "size" not in said else {})}
+    defaults = {**DEFAULTS, **({"size": "1"} if "shape" in said and "size" not in said else {}),
+                **({"substeps": "4"} if "fluid" in said else {})}
 
     def one(word):
         rest, line_no = said.get(word, (defaults.get(word, ""), top))
@@ -97,7 +102,15 @@ def describe(shape, name=None):
     out = {"name": title, "line": top, "count": one("count"), "seed": one("seed"), "life": one("life"),
            "size": one("size"), "alpha": one("alpha"), "substeps": one("substeps"), "drag": one("drag"),
            "glow": "glow" in said, "source": [], "burst": None, "velocity": None, "floor": None,
-           "collide": None, "shape": None, "has_drag": "drag" in said}
+           "collide": None, "shape": None, "has_drag": "drag" in said, "fluid": None, "water": "water" in said}
+    if "water" in said and said["water"][0].strip():
+        _fail(said["water"][1], "`water` takes nothing after it")
+    if "fluid" in said:
+        rest, line_no = said["fluid"]
+        positional, named = split_args(rest, ("sticky",))
+        if len(positional) != 1:
+            _fail(line_no, "fluid takes how far apart the particles sit when at rest: `fluid 0.006`")
+        out["fluid"] = (positional[0], named.get("sticky", "0.1"), line_no)
     if "glow" in said and said["glow"][0].strip():
         _fail(said["glow"][1], "`glow` takes nothing after it")
     if "from" in said:
@@ -147,7 +160,7 @@ def describe(shape, name=None):
 def is_pure(shape, spec):
     """Whether these particles can be worked out directly from their age: nothing pushes them
     but a steady pull, and nothing about them leans on where they are or on the clock."""
-    if spec["has_drag"] or spec["floor"] or spec["collide"]:
+    if spec["has_drag"] or spec["floor"] or spec["collide"] or spec["fluid"]:
         return False
     if set(spec["source"]) & set(shape.moving()):
         return False
@@ -194,6 +207,120 @@ def distance_grid(solid, across=GRID):
     return low, cell, grid
 
 
+def fluid_box(parts, spacing):
+    """The box a fluid is worked out in: (corner, the size of a cell, how many cells along x, y
+    and z). It holds every part with room to spare, in cells two particles wide."""
+    v = np.concatenate([np.asarray(s.verts, np.float64) for s in parts if not s.empty])
+    low, high = v.min(axis=0), v.max(axis=0)
+    pad = 0.25 * float((high - low).max()) + 4.0 * spacing
+    low, high = low - pad, high + pad
+    cell = max(2.0 * spacing, float((high - low).max()) / FLUID_MAX)
+    cells = np.minimum(np.maximum(np.ceil((high - low) / cell), 2.0), FLUID_MAX).astype(np.int64)
+    return low, cell, cells
+
+
+def spread(box, where, going, live):
+    """The particles shared out over the cells of the box: an array (z, y, x, 4) of (the sum
+    of their velocities, how many), each particle split between the eight cells round it by
+    how near their middles are."""
+    low, cell, cells = box
+    local = (where - low) / cell - 0.5
+    base = np.floor(local)
+    f = local - base
+    base = base.astype(np.int64)
+    tally = np.zeros((cells[2], cells[1], cells[0], 4))
+    for dz in (0, 1):
+        for dy in (0, 1):
+            for dx in (0, 1):
+                at = base + (dx, dy, dz)
+                w = (f[:, 0] if dx else 1 - f[:, 0]) * (f[:, 1] if dy else 1 - f[:, 1]) * (f[:, 2] if dz else 1 - f[:, 2])
+                ok = live & ((at >= 0) & (at < cells)).all(axis=1)
+                np.add.at(tally, (at[ok, 2], at[ok, 1], at[ok, 0]), np.concatenate([going[ok] * w[ok, None], w[ok, None]], axis=1))
+    return tally
+
+
+def _beside(field, axis, step, fill):
+    """`field` one cell along: what each cell's neighbour holds, `fill` beyond the box."""
+    out = np.full_like(field, fill)
+    here, there = [slice(None)] * field.ndim, [slice(None)] * field.ndim
+    here[axis], there[axis] = (slice(None, -1), slice(1, None)) if step > 0 else (slice(1, None), slice(None, -1))
+    out[tuple(here)] = field[tuple(there)]
+    return out
+
+
+def settle(box, tally, wall, rest, dt, held, rounds=ROUNDS, ease=EASE):
+    """Make the flow in the box one a liquid could have: nothing piling up, nothing going
+    into a wall. `tally` is from spread(); `wall` marks the cells inside something solid.
+    Returns (the flow before (z, y, x, 3), the flow after, which cells are wet, the pressure
+    to start from next time). A cell is wet when it is at least WET full; thinner than that is
+    spray, which just falls.
+
+    The flow in a wet cell is its particles' average. How fast it is piling up there is taken
+    from the flow at its six faces (nothing through a wall, itself at open air), less a share
+    `ease` of any crowding beyond `rest` particles to a cell, so a squeezed pool swells back.
+    Then the pressure that cancels that is found by going round `rounds` times, each cell
+    taking the average of its neighbours (a wall counts as itself, air as nothing), and the
+    flow gives way down the slope of that pressure."""
+    cell = box[1]
+    count = tally[..., 3]
+    wet = ~wall & (count >= WET * rest)
+    before = np.where(wet[..., None], tally[..., :3] / np.maximum(count, 1e-9)[..., None], 0.0)
+    piling = np.zeros(count.shape)
+    for axis, k in ((2, 0), (1, 1), (0, 2)):              # the array's axis, the direction it is
+        mine = before[..., k]
+        for step in (1, -1):
+            wall_there, wet_there = _beside(wall, axis, step, False), _beside(wet, axis, step, False)
+            theirs = _beside(mine, axis, step, 0.0)
+            through = np.where(wall_there, 0.0, np.where(wet_there, 0.5 * (mine + theirs), mine))
+            piling += step * through
+    want = piling / cell - ease * np.maximum(count / rest - 1.0, 0.0) / dt
+    q = np.where(wet, held, 0.0)
+    for _ in range(rounds):
+        total, open_sides = np.zeros(count.shape), np.zeros(count.shape)
+        for axis in (0, 1, 2):
+            for step in (1, -1):
+                wall_there = _beside(wall, axis, step, False)
+                total += np.where(wall_there, 0.0, _beside(q, axis, step, 0.0))
+                open_sides += ~wall_there
+        q = np.where(wet & (open_sides > 0), (total - cell * cell * want) / np.maximum(open_sides, 1.0), 0.0)
+    after = before.copy()
+    for axis, k in ((2, 0), (1, 1), (0, 2)):
+        ahead = np.where(_beside(wall, axis, 1, False), q, _beside(q, axis, 1, 0.0))
+        behind = np.where(_beside(wall, axis, -1, False), q, _beside(q, axis, -1, 0.0))
+        after[..., k] -= (ahead - behind) / (2.0 * cell)
+    after = np.where(wet[..., None], after, 0.0)
+    return before, after, wet, q
+
+
+def blend(box, field, wet, points):
+    """A field of the box (z, y, x, n) at each point, blended from the wet cells among the
+    eight round it: (values, how much of the point's surroundings is wet, 0 to 1)."""
+    low, cell, cells = box
+    local = (points - low) / cell - 0.5
+    base = np.floor(local)
+    f = local - base
+    base = base.astype(np.int64)
+    out, share = np.zeros((len(points), field.shape[-1])), np.zeros(len(points))
+    for dz in (0, 1):
+        for dy in (0, 1):
+            for dx in (0, 1):
+                at = base + (dx, dy, dz)
+                w = (f[:, 0] if dx else 1 - f[:, 0]) * (f[:, 1] if dy else 1 - f[:, 1]) * (f[:, 2] if dz else 1 - f[:, 2])
+                ok = ((at >= 0) & (at < cells)).all(axis=1)
+                at = np.clip(at, 0, cells - 1)
+                w = np.where(ok & wet[at[:, 2], at[:, 1], at[:, 0]], w, 0.0)
+                out += w[:, None] * field[at[:, 2], at[:, 1], at[:, 0]]
+                share += w
+    return out / np.maximum(share, 1e-9)[:, None], share
+
+
+def cell_middles(box):
+    """The middle of every cell of the box, (z, y, x, 3)."""
+    low, cell, cells = box
+    z, y, x = np.meshgrid(*(low[k] + cell * (np.arange(cells[k]) + 0.5) for k in (2, 1, 0)), indexing="ij")
+    return np.stack([x, y, z], axis=-1)
+
+
 def feel(grid, points):
     """The grid at each point, blended from the eight grid points round it: (out (n, 3), how
     far (n,), whether the point is inside the grid at all)."""
@@ -238,13 +365,23 @@ class System:
         self.pure = is_pure(shape, spec)
         self.source_moves = bool(set(spec["source"]) & set(shape.moving()))
         self.collide_moves = bool(spec["collide"] and spec["collide"][0] in shape.moving())
-        if self.burst or self.pure:
+        self.fluid = None
+        if spec["fluid"]:                               # (how far apart at rest, the box, particles to a cell at rest, how stiff)
+            try:
+                apart = number(spec["fluid"][0], scope, "fluid")
+            except ExprError as exc:
+                _fail(spec["fluid"][2], str(exc))
+            if not apart > 0:
+                _fail(spec["fluid"][2], "fluid takes how far apart the particles sit when at rest, above 0: `fluid 0.006`")
+            box = fluid_box(list(self._parts(self.values).values()), apart)
+            self.fluid = (apart, box, (box[1] / apart) ** 3)
+        if self.burst or self.pure or self.fluid:       # a fluid starts dry and fills
             warm = 0.0
         else:                                            # run in, so the stream is already flowing at time 0
             warm = self.loop or min(float(self.life[:1024].max()) if self.count else 0.0, 60.0)
         self.lead = int(math.ceil(warm * self.rate - 1e-9))
         self.start = -self.lead * self.dt
-        self._emit = self._grid = None
+        self._emit = self._grid = self._walls = None
         self._reset()
 
     # -- pieces -------------------------------------------------------------------------
@@ -290,10 +427,27 @@ class System:
             self._grid = distance_grid(self._parts(values)[self.spec["collide"][0]])
         return self._grid
 
+    def _wall(self, values, scope):
+        """Which cells of the liquid's box are inside something solid: the part it collides
+        with, and anything under the floor."""
+        if self._walls is not None and not self.collide_moves:
+            return self._walls
+        middles = cell_middles(self.fluid[1])
+        wall = np.zeros(middles.shape[:3], bool)
+        if self.spec["collide"]:
+            _way, far, inside = feel(self._collider(values), middles.reshape(-1, 3))
+            wall |= (inside & (far < 0)).reshape(wall.shape)
+        if self.spec["floor"]:
+            wall |= middles[..., 2] < number(self.spec["floor"][0], scope, "floor")
+        self._walls = wall
+        return wall
+
     def _reset(self):
         n = self.count
         self._p, self._v = np.zeros((n, 3)), np.zeros((n, 3))
         self._stamp = np.full(n, NEVER)
+        self._live = np.zeros(n, bool)
+        self._held = np.zeros(tuple(self.fluid[1][2][::-1])) if self.fluid else None
         self._done = 0
 
     def clock(self, time):
@@ -353,10 +507,27 @@ class System:
         before = p
         names = self._own(scope, p, v, n0, age - h)
         pull = self._pull(names)
-        p = p + v * h[:, None] + 0.5 * pull * (h * h)[:, None]     # exact while the pull is steady
-        v = v + pull * h[:, None]
-        if self.spec["has_drag"]:
-            v = v * np.exp(-self._each(self.spec["drag"], names) * h)[:, None]
+        if self.fluid:
+            # a liquid: push each particle, share them out over the box, settle the flow there,
+            # and let each take on how its own spot's flow changed (and a little of the flow itself)
+            _apart, box, rest = self.fluid
+            v = v + pull * h[:, None]
+            if self.spec["has_drag"]:
+                v = v * np.exp(-self._each(self.spec["drag"], names) * h)[:, None]
+            tally = spread(box, p, v, alive)
+            flow, settled, wet, self._held = settle(box, tally, self._wall(values, scope), rest, self.dt, self._held, ROUNDS, EASE)
+            change, share = blend(box, settled - flow, wet, p)
+            along, _share = blend(box, settled, wet, p)
+            names = self._own(scope, p, v, n0, age - h)         # what `sticky`, `bounce` and `floor` see
+            sticky = np.clip(self._each((self.spec["fluid"][1], self.spec["fluid"][2]), names), 0.0, 1.0)
+            moved = (v + change) + (along - (v + change)) * sticky[:, None]
+            v = np.where((share > 1e-6)[:, None], moved, v)
+            p = p + v * h[:, None]
+        else:
+            p = p + v * h[:, None] + 0.5 * pull * (h * h)[:, None]     # exact while the pull is steady
+            v = v + pull * h[:, None]
+            if self.spec["has_drag"]:
+                v = v * np.exp(-self._each(self.spec["drag"], names) * h)[:, None]
         if self.spec["collide"]:
             _name, bounce, line_no = self.spec["collide"]
             grid = self._collider(values)
@@ -388,6 +559,7 @@ class System:
             v[:, 2] = np.where(under & (v[:, 2] < 0), -v[:, 2] * self._each((bounce, line_no), names), v[:, 2])
         self._p = np.where(alive[:, None], p, self._p)
         self._v = np.where(alive[:, None], v, self._v)
+        self._live = alive
         self._done += 1
 
     # -- the particles at a time ----------------------------------------------------------
@@ -422,7 +594,7 @@ class System:
         return {"position": p, "velocity": v, "age": age, "life": self.life.copy(), "alive": alive,
                 "size": self._each(self.spec["size"], names), "alpha": self._each(self.spec["alpha"], names),
                 "color": color, "i": self.i.copy(), "time": when, "name": self.spec["name"],
-                "glow": self.spec["glow"], "shape": self.spec["shape"]}
+                "glow": self.spec["glow"], "shape": self.spec["shape"], "water": self.spec["water"]}
 
 
 def simulate(shape, name=None, values=None):

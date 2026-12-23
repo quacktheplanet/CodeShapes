@@ -336,7 +336,7 @@ EASES = ("linear", "smooth", "in", "out", "hold")
 # top-level words: what an `animate` or `particles` block ends at
 TOP_WORDS = ("param", "let", "def", "detail", "part", "finish", "animate", "particles")
 PARTICLE_WORDS = ("count", "from", "seed", "life", "burst", "velocity", "speed", "force", "drag", "floor",
-                  "collide", "size", "color", "alpha", "glow", "shape", "substeps")
+                  "collide", "fluid", "size", "color", "alpha", "glow", "water", "shape", "substeps")
 
 
 def _texts(ops):
