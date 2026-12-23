@@ -72,6 +72,11 @@ class _Maths:
         self.shape = shape
         self.now = shape.values(values)
         self.fixed = {n: self.now[n] for n in fixed}    # sliders written as today's number
+        # a CAD part is the shape at one moment: the clock, and the sliders the animation
+        # has keys for, are written as the numbers they are then
+        self.keyed = [n for n, _s, _l in (shape.animation or {}).get("keys", ()) if not values or n not in values]
+        self.fixed.update({n: self.now[n] for n in ("time", "frame", "loop")})
+        self.fixed.update({n: self.now[n] for n in self.keyed})
         self.scopes = [self.now]
         dice = random.Random(7)
         for _ in range(60):                     # a few other slider settings, to test guesses on
@@ -911,6 +916,9 @@ class _Writer:
             elif word in ("displace", "relax", "drape"):
                 raise PartdownError(f"line {line}: `{word}` moves the skin of a mesh, which a CAD solid doesn't have. "
                                     f"Part '{name}' stays a mesh: use `codeshapes build` for it")
+            elif word == "scatter":
+                raise PartdownError(f"line {line}: `scatter` spreads copies over a mesh's surface, which isn't translated yet. "
+                                    f"Part '{name}' stays a mesh: use `codeshapes build` for it")
         if part["base"] is None:
             raise PartdownError(f"part '{name}' never becomes a solid")
         return part
@@ -1414,4 +1422,9 @@ def convert(source, values=None, title=None):
     gone = [n for n, *_ in w.shape.params if n in w.frozen]
     if gone:
         w.notes.append(f"written with today's numbers, so not sliders any more: {', '.join(gone)}")
+    if w.shape.moving() or w.m.keyed:
+        w.notes.append(f"the shape moves with time: this is how it stands at {w.m.now['time']:g} s"
+                       + (f", and the sliders the animation moves are numbers ({', '.join(w.m.keyed)})" if w.m.keyed else ""))
+    if w.shape.particles:
+        w.notes.append("particles stay behind: " + ", ".join(b[0] for b in w.shape.particles))
     return text, w.notes
