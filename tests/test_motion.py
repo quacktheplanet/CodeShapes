@@ -1,0 +1,490 @@
+"""Time, scatter and particles.
+
+    python -m pytest tests/test_motion.py
+
+Time: `time`, `frame` and `loop` in any maths, and an `animate` block (length, fps, loop or
+once, keys on sliders). Scatter: copies of a part spread over others. Particles: a `particles`
+block, with numpy as the reference (codeshapes/particles.py).
+
+The browser build is checked three ways: the same meshes vertex for vertex (test_browser.py),
+the same particle programs, birth places and distance grids (here, with node), and the same
+particles on the graphics card as numpy gives (here, in headless Chrome, when Chrome, the
+`playwright` package and a local copy of three.js are there; otherwise that test skips).
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+from codeshapes import ShapeError, export, page, parse, particles, solids  # noqa: E402
+
+WAVE = """
+param height 0.3 0.1 0.8
+param wave 0.25 0 0.5
+let lift = 0.01 * sin(loop * tau)
+def r(u, v) = 0.05 * (1 + wave * sin(v * tau * 2 - loop * tau) * (0.5 + 0.5 * cos(u * tau * 5)))
+def skin(u, v) = (r(u, v) * cos(u * tau), r(u, v) * sin(u * tau), height * v)
+part body
+  surface skin around 24 along 16
+part base
+  circle 0.08
+  extrude 0.01
+  translate z -0.01
+part knob
+  circle 0.01
+  extrude 0.02
+  translate z height + lift
+animate
+  length 4
+  fps 30
+  loop
+  key height 0: 0.3, 2: 0.5 smooth, 3: 0.4 out, 4: 0.3 in
+"""
+
+
+# ---- time ---------------------------------------------------------------------------------
+
+def test_the_clock_wraps_holds_and_runs_on():
+    loop = parse(WAVE)
+    assert loop.clock({"time": 5})[:3] == (1.0, 30.0, 0.25)
+    assert loop.clock({"time": -1})[0] == 3.0
+    assert loop.clock({"frame": 60})[0] == 2.0
+    once = parse(WAVE.replace("  loop\n", "  once\n"))
+    assert once.clock({"time": 9})[:3] == (4.0, 120.0, 1.0) and once.clock({"time": -2})[0] == 0.0
+    free = parse("part a\n  rect 0.1 + 0.01 * time, 0.1\n  extrude 0.1\n")
+    time, frame, phase, length, fps, _mode = free.clock({"time": 7.25})
+    assert (time, frame, phase, length, fps) == (7.25, 174.0, 0.25, None, 24.0)
+
+
+def test_keys_move_a_slider_the_way_each_key_says():
+    shape = parse(WAVE)
+    at = lambda t: shape.values({"time": t})["height"]
+    assert at(0) == 0.3 and at(2) == 0.5 and abs(at(3) - 0.4) < 1e-12
+    assert abs(at(1) - 0.4) < 1e-12                        # smooth is halfway at its middle
+    assert abs(at(0.5) - (0.3 + 0.2 * (0.25 ** 2 * (3 - 0.5)))) < 1e-12
+    assert abs(at(2.5) - (0.5 - 0.1 * 0.75)) < 1e-12       # out: quick at first
+    assert abs(at(3.5) - (0.4 - 0.1 * 0.25)) < 1e-12       # in: slow at first
+    assert shape.values({"time": 1, "height": 0.7})["height"] == 0.7      # a slider that is given stays put
+    held = parse("param h 1 0 5\npart a\n  circle h\n  extrude 1\nanimate\n  key h 0: 1, 2: 3 hold, 4: 5\n")
+    assert [held.values({"time": t})["h"] for t in (0, 1.99, 2, 3)] == [1, 1, 3, 4]
+
+
+def test_a_loop_ends_where_it_starts_and_keeps_its_topology():
+    shape = parse(WAVE)
+    first = shape.build_parts()
+    for t in (0.7, 1.3, 2.9):
+        now = shape.build_parts({"time": t})
+        assert [len(p.solid.verts) for p in now] == [len(p.solid.verts) for p in first]
+        assert [p.solid.polygons() for p in now] == [p.solid.polygons() for p in first]
+        assert np.abs(now[0].solid.verts - first[0].solid.verts).max() > 1e-4
+    again = shape.build_parts({"time": 4})
+    assert all(np.array_equal(a.solid.verts, b.solid.verts) for a, b in zip(first, again))
+
+
+def test_only_the_parts_that_use_time_are_moving():
+    shape = parse(WAVE)
+    assert shape.moving() == ["body", "knob"]              # body through a def and a key, knob through a let
+    assert parse(WAVE.split("animate")[0].replace("loop", "0")).moving() == []
+    measured = parse("part a\n  circle 0.1 + 0.01 * time\n  extrude 0.1\npart b\n  circle 0.3\n  extrude 0.02\n"
+                     "  displace 0.01 * distance(a) refine 1\npart c\n  circle 0.01\n  extrude 0.3\n")
+    assert measured.moving() == ["a", "b"]                 # b measures against a part that moves
+
+
+def test_parts_kept_from_last_time_are_the_same_as_parts_built_fresh():
+    shape, fresh = parse(WAVE), parse(WAVE)
+    rng = np.random.default_rng(3)
+    for _ in range(12):
+        values = {"time": float(rng.uniform(0, 4))}
+        if rng.random() < 0.5:
+            values["wave"] = float(rng.uniform(0, 0.5))
+        kept = shape.build_parts(values)
+        fresh._built.clear()
+        new = fresh.build_parts(values)
+        assert all(np.array_equal(a.solid.verts, b.solid.verts) for a, b in zip(kept, new))
+    stamp = shape._built[1][0]
+    shape.build_parts({"time": 1.234})
+    assert shape._built[1][0] == stamp                     # the base read nothing that changed
+
+
+@pytest.mark.parametrize("source, line", [
+    ("part a\n  circle 1\n  extrude 1\nanimate\n  key nope 0: 1\n", 5),
+    ("param time 1\npart a\n  circle 1\n  extrude 1\n", 1),
+    ("param h 1\npart a\n  circle h\n  extrude 1\nanimate\n  key h 2: 1, 1: 2\n", 6),
+    ("param h 1\npart a\n  circle h\n  extrude 1\nanimate\n  wobble 3\n", 6),
+    ("part a\n  circle 1\n  extrude 1\nanimate\n  length 0\n", 4),
+])
+def test_mistakes_about_time_name_their_line(source, line):
+    with pytest.raises(ShapeError, match=f"^line {line}:"):
+        parse(source).build_parts({"time": 1.5})
+
+
+# ---- scatter ------------------------------------------------------------------------------
+
+STUDS = """
+param count 300 0 2000
+def ball(u, v) = (0.05 * sin(v * pi) * cos(u * tau), 0.05 * sin(v * pi) * sin(u * tau), 0.05 - 0.05 * cos(v * pi))
+part body
+  surface ball
+part studs
+  profile
+    move 0, 0
+    line 0.002, 0
+    line 0.0005, 0.006
+    line 0, 0.006
+  revolve segments 6
+  scatter count on body apart 0.006 where z > 0.02 scale 0.6 + 0.8 * rand spin 360 * rand
+"""
+
+
+def test_scatter_points_are_even_on_the_surface_and_stay_put():
+    ball = parse(STUDS).build_parts()[0].solid
+    points, normals = solids.scatter_points([ball], 20000)
+    centre = np.array([0, 0, 0.05])
+    assert np.abs(np.linalg.norm(points - centre, axis=1) - 0.05).max() < 4e-4          # on the ball (its facets, so a hair inside)
+    assert ((points - centre) / 0.05 * normals).sum(axis=1).min() > 0.99               # normals point out
+    octants = np.unique((points[:, 0] > 0) * 4 + (points[:, 1] > 0) * 2 + (points[:, 2] > 0.05), return_counts=True)[1]
+    assert octants.min() > 2300 and octants.max() < 2700                               # 2500 each, give or take
+    more = solids.scatter_points([ball], 30000)[0]
+    assert np.array_equal(more[:20000], points)                                        # more points, same first ones
+    assert not np.array_equal(solids.scatter_points([ball], 100, seed=1)[0], points[:100])
+
+
+def test_scatter_copies_stand_on_the_surface_apart_from_each_other():
+    shape = parse(STUDS)
+    studs = shape.build_parts()[1].solid
+    one = parse(STUDS.split("  scatter")[0]).build_parts()[1].solid.verts
+    foot, tip = (int(np.flatnonzero((np.abs(one - at) < 1e-9).all(axis=1))[0]) for at in ([0, 0, 0], [0, 0, 0.006]))
+    copies = studs.verts.reshape(-1, len(one), 3)
+    feet = copies[:, foot]                                                             # the middle of each copy's foot
+    assert 100 < len(copies) < 300
+    assert np.abs(np.linalg.norm(feet - [0, 0, 0.05], axis=1) - 0.05).max() < 4e-4
+    assert feet[:, 2].min() > 0.02 - 1e-9
+    gaps = np.linalg.norm(feet[:, None] - feet[None], axis=2) + np.eye(len(feet))
+    assert gaps.min() >= 0.006 - 1e-9
+    tips = copies[:, tip]
+    out = (tips - feet) / np.linalg.norm(tips - feet, axis=1)[:, None]
+    assert ((feet - [0, 0, 0.05]) / 0.05 * out).sum(axis=1).min() > 0.99               # tips point along the normal
+    bigger = shape.build_parts({"count": 600})[1].solid.verts
+    assert len(bigger) > len(studs.verts)
+
+
+def test_scatter_upright_and_onto_several_parts():
+    shape = parse("part floor\n  rect 0.2, 0.1\n  extrude 0.01\npart ball\n  circle 0.03\n  extrude 0.03\n  translate 0.2, 0, 0\n"
+                  "part posts\n  rect 0.002, 0.002\n  extrude 0.01\n  scatter 400 on floor, ball align up\n")
+    posts = shape.build_parts()[2].solid.verts.reshape(-1, 8, 3)
+    assert len(posts) == 400
+    assert np.allclose(np.ptp(posts[:, :, 2], axis=1), 0.01, atol=1e-6)                 # all still upright
+    assert (posts[:, :, 0].mean(axis=1) > 0.15).sum() > 20                             # some landed on the second part
+    assert shape.needs()[2][1] == (0, 1)
+
+
+@pytest.mark.parametrize("source, line", [
+    ("part a\n  circle 1\n  extrude 1\n  scatter 5 on b\n", 4),
+    ("part b\n  circle 1\n  extrude 1\npart a\n  circle 1\n  extrude 1\n  scatter 5\n", 7),
+    ("part b\n  circle 1\n  extrude 1\npart a\n  circle 1\n  extrude 1\n  scatter 5 on b align sideways\n", 7),
+    ("part b\n  circle 1\n  extrude 1\npart a\n  scatter 5 on b\n", 5),
+])
+def test_mistakes_about_scatter_name_their_line(source, line):
+    with pytest.raises(ShapeError, match=f"^line {line}:"):
+        parse(source).build_parts()
+
+
+# ---- particles ----------------------------------------------------------------------------
+
+FOUNTAIN = """
+param push 0.4 0 1
+part body
+  circle 0.03
+  extrude 0.05
+part rim
+  circle 0.012
+  extrude 0.002
+  translate z 0.05
+particles water
+  count 3000
+  from rim
+  seed 2
+  life 1.2 + 0.6 * rand
+  velocity nx * 0.05 + 0.08 * (rand(1) - 0.5), ny * 0.05 + 0.08 * (rand(2) - 0.5), push
+  force 0, 0, -1.2
+  size 0.002 * (1 - age / life)
+  color 0.4, 0.7, 1 - 0.5 * age / life
+"""
+STEPPED = FOUNTAIN + "  drag 0.3\n  collide body bounce 0.4\n  floor 0 bounce 0.5\n"
+
+
+def test_particles_that_are_plain_maths_of_age_need_no_stepping():
+    shape = parse(FOUNTAIN)
+    system = particles.System(shape)
+    assert system.pure and system.lead == 0
+    now, later = system.at(1.0), system.at(0.25)           # any time, in any order
+    assert now["alive"].all() and later["alive"].all()
+    spread = np.histogram(now["age"] / now["life"], bins=5, range=(0, 1))[0] / system.count
+    assert np.abs(spread - 0.2).max() < 0.03               # all ages at once: a steady stream
+    # one particle by hand: born on the rim, thrown, pulled down
+    k, age = 7, now["age"][7]
+    born = now["position"][k] - now["velocity"][k] * age - 0.5 * np.array([0, 0, 1.2]) * age * age
+    assert abs(born[2] - 0.05) < 2.1e-3 and np.hypot(born[0], born[1]) <= 0.012 + 1e-9
+    assert np.allclose(now["velocity"][:, 2], 0.4 - 1.2 * now["age"])
+    assert np.allclose(now["size"], 0.002 * (1 - now["age"] / now["life"]))
+
+
+def test_stepping_a_steady_pull_lands_where_the_maths_says():
+    exact = particles.System(parse(FOUNTAIN)).at(1.0)
+    stepped = particles.System(parse(FOUNTAIN + "  drag 0\n"))
+    assert not stepped.pure and stepped.lead > 0
+    got = stepped.at(1.0)
+    assert got["alive"].all()
+    assert np.abs(got["position"] - exact["position"]).max() < 1e-9
+
+
+def test_stepped_particles_stay_out_of_what_they_collide_with():
+    system = particles.System(parse(STEPPED))
+    now = system.at(1.5)
+    alive = now["position"][now["alive"]]
+    assert now["alive"].all() and alive[:, 2].min() >= 0
+    low, cell, _data = system._grid
+    deep = solids.signed_distance_to(alive, system._parts({})["body"])
+    assert deep.min() > -float(cell.max())                 # the part is felt through a grid: never deeper than one cell of it
+    assert (deep < -0.3 * float(cell.max())).mean() < 0.01
+    again = system.at(0.5)                                  # going back starts over and gets the same answer
+    fresh = particles.System(parse(STEPPED)).at(0.5)
+    assert np.array_equal(again["position"], fresh["position"])
+
+
+def test_in_a_loop_the_last_frame_runs_into_the_first():
+    looped = parse(STEPPED + "animate\n  length 3\n  loop\n")
+    system = particles.System(looped)
+    assert np.allclose(system.loop / system.life, np.round(system.loop / system.life))   # whole lives to the loop
+    start = system.at(0.0)
+    for _ in range(int(round(3 * system.rate))):            # once more round the loop
+        system._step()
+    assert start["alive"].all()
+    assert np.abs(system._p - start["position"]).max() < 1e-9
+    pure = particles.System(parse(FOUNTAIN + "animate\n  length 3\n  loop\n"))
+    assert pure.pure and np.abs(pure.at(0.0)["position"] - pure.at(3.0)["position"]).max() < 1e-12
+
+
+def test_a_burst_is_born_once_and_dies():
+    pop = parse("part a\n  circle 0.01\n  extrude 0.01\nparticles pop\n  count 200\n  from a\n  burst at 0.5\n  life 1\n"
+                "  velocity 0, 0, 1\n  drag 0.1\nanimate\n  length 4\n  once\n")
+    system = particles.System(pop)
+    assert not system.at(0.25)["alive"].any()
+    flying = system.at(1.0)
+    assert flying["alive"].all() and np.allclose(flying["age"], 0.5)
+    assert flying["position"][:, 2].min() > 0.4
+    assert not system.at(2.0)["alive"].any()
+
+
+def test_particles_follow_sliders_keys_and_the_part_they_are_born_on():
+    moving = parse("param lift 0 0 1\npart pad\n  circle 0.02\n  extrude 0.002\n  translate z lift\nparticles dust\n  count 500\n"
+                   "  from pad\n  life 0.5\n  speed 0.1\nanimate\n  length 2\n  once\n  key lift 0: 0, 2: 1\n")
+    system = particles.System(moving)
+    assert not system.pure and system.source_moves
+    late = system.at(1.5)
+    assert late["alive"].all() and late["position"][:, 2].min() > 0.45       # born where the pad is by then
+    high = particles.simulate(moving, values={"lift": 0.8, "time": 1.0})
+    assert high["position"][:, 2].min() > 0.75                               # a slider that is given stays put
+
+
+def test_ply_export_holds_the_living_particles():
+    state = particles.simulate(parse(STEPPED), values={"time": 0.5})
+    data = particles.ply_bytes(state)
+    head, body = data.split(b"end_header\n")
+    assert b"element vertex %d\n" % state["alive"].sum() in head
+    assert len(body) == int(state["alive"].sum()) * (6 * 4 + 4 + 2 * 4)
+
+
+@pytest.mark.parametrize("source, line", [
+    ("part a\n  circle 1\n  extrude 1\nparticles p\n  from a\n", 4),
+    ("part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  from b\n", 6),
+    ("part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  velocity 1, 2\n", 6),
+    ("part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  size nope\n", 6),
+    ("part a\n  circle 1\n  extrude 1\nparticles a\n  count 5\n", 4),
+    ("part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  wiggle 3\n", 6),
+    ("part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  count 6\n", 6),
+    ("part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  life 1 + x\n", 6),
+    ("part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  speed 1\n  velocity 0, 0, 1\n", 6),
+    ("part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  collide a, a\n", 6),
+])
+def test_mistakes_about_particles_name_their_line(source, line):
+    with pytest.raises(ShapeError, match=f"^line {line}:"):
+        particles.simulate(parse(source), values={"time": 0.5})
+
+
+# ---- the browser build, with node -----------------------------------------------------------
+
+NODE = r"""
+const fs = require("fs");
+const CS = require(process.argv[2]);
+const cases = JSON.parse(fs.readFileSync(process.argv[3], "utf8")), out = {};
+for (const [key, c] of Object.entries(cases)) {
+  try {
+    const shape = CS.parse(c.source), pr = CS.particleProgram(shape, null, c.values);
+    const parts = shape.buildParts(c.values), table = CS.emitTable(pr, parts);
+    const one = { count: pr.count, seed: pr.seed, pure: pr.pure, burst: pr.burst, loop: pr.loop, rate: pr.rate, lead: pr.lead, start: pr.start,
+      uniforms: pr.uniforms, emitCount: pr.emitCount, sourceMoves: pr.sourceMoves, moving: shape.moving(),
+      points: Array.from(table.points), normals: Array.from(table.normals), lines: pr.step.split("\n").length,
+      clock: CS.particleClock(shape, pr, c.when) };
+    if (pr.collide) { const g = CS.distanceGrid(parts.find((p) => p.name === pr.collide).solid); one.grid = { low: g.low, cell: g.cell, data: Array.from(g.data) }; }
+    out[key] = one;
+  } catch (e) { out[key] = { error: String(e.message), kind: e.constructor.name }; }
+}
+fs.writeFileSync(process.argv[4], JSON.stringify(out));
+"""
+
+
+def _node(cases):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    work = tempfile.mkdtemp(prefix="codeshapes_motion_")
+    try:
+        with open(os.path.join(work, "run.js"), "w", encoding="utf-8") as fh:
+            fh.write(NODE)
+        with open(os.path.join(work, "cases.json"), "w", encoding="utf-8") as fh:
+            json.dump(cases, fh)
+        subprocess.run([node, os.path.join(work, "run.js"), os.path.join(ROOT, "codeshapes", "shapes.js"),
+                        os.path.join(work, "cases.json"), os.path.join(work, "out.json")], check=True)
+        with open(os.path.join(work, "out.json"), encoding="utf-8") as fh:
+            return json.load(fh)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def test_the_browser_build_reads_particles_the_same_way():
+    looped = STEPPED + "animate\n  length 3\n  loop\n  key push 0: 0.4, 1.5: 0.8, 3: 0.4\n"
+    cases = {"pure": {"source": FOUNTAIN, "values": {}, "when": 0.7},
+             "stepped": {"source": STEPPED, "values": {"push": 0.7}, "when": 0.7},
+             "looped": {"source": looped, "values": {}, "when": -1.25}}
+    got = _node(cases)
+    for key, case in cases.items():
+        mine = got[key]
+        assert "error" not in mine, mine
+        shape = parse(case["source"])
+        system = particles.System(shape, values=case["values"])
+        assert (mine["count"], mine["seed"], mine["pure"], mine["burst"], mine["lead"]) == \
+            (system.count, system.seed, system.pure, system.burst, system.lead)
+        assert mine["loop"] == system.loop and mine["rate"] == system.rate and abs(mine["start"] - system.start) < 1e-12
+        assert mine["moving"] == shape.moving()
+        points, normals = system._emitter(case["values"])
+        js_points = np.array(mine["points"]).reshape(-1, 4)[:len(points), :3]
+        assert mine["emitCount"] == len(points) and np.array_equal(js_points, points.astype(np.float32))
+        assert np.array_equal(np.array(mine["normals"]).reshape(-1, 4)[:len(points), :3], normals.astype(np.float32))
+        scope = shape.values({**case["values"], "time": case["when"]})
+        assert mine["clock"]["time"] == scope["time"]
+        assert all(mine["clock"]["s"][n] == scope[n] for n in mine["uniforms"])
+        if "grid" in mine:
+            low, cell, data = particles.distance_grid(system._parts(case["values"])["body"])
+            assert np.allclose(mine["grid"]["low"], low, atol=1e-12) and np.allclose(mine["grid"]["cell"], cell, atol=1e-12)
+            js = np.array(mine["grid"]["data"]).reshape(data.shape)
+            assert np.abs(js[..., 3] - data[..., 3]).max() < 1e-6          # distances
+            assert np.abs(js[..., :3] - data[..., :3]).max() < 2e-3        # which way is out
+    assert got["looped"]["uniforms"] == ["push"] and got["stepped"]["uniforms"] == ["push"]
+
+
+def test_the_browser_build_names_the_same_line_for_a_mistake():
+    bad = {
+        "no count": "part a\n  circle 1\n  extrude 1\nparticles p\n  from a\n",
+        "no such part": "part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  from b\n",
+        "two numbers": "part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  velocity 1, 2\n",
+        "unknown name": "part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  size nope\n",
+        "where it is, before it is born": "part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  life 1 + x\n",
+        "both": "part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  speed 1\n  velocity 0, 0, 1\n",
+        "a point": "def at(t) = (t, t)\npart a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  size at(1)\n",
+        "unknown function": "part a\n  circle 1\n  extrude 1\nparticles p\n  count 5\n  size wobble(2)\n",
+    }
+    got = _node({key: {"source": source, "values": {}, "when": 0} for key, source in bad.items()})
+    for key, source in bad.items():
+        with pytest.raises(ShapeError) as told:
+            particles.simulate(parse(source), values={"time": 0.5})
+        assert "error" in got[key], key
+        assert got[key]["error"].split(":")[0] == str(told.value).split(":")[0], (key, got[key]["error"], str(told.value))
+
+
+# ---- the live page, on a graphics card (headless Chrome) --------------------------------------
+
+def _chrome():
+    for name in (os.environ.get("CODESHAPES_CHROME"), "google-chrome", "chromium", "chromium-browser", "chrome"):
+        found = name and (name if os.path.isfile(name) else shutil.which(name))
+        if found:
+            return found
+    return None
+
+
+def _local(package, path):
+    for base in (os.path.join(ROOT, "node_modules"), os.path.join(os.getcwd(), "node_modules")):
+        if os.path.isfile(os.path.join(base, package, path)):
+            return os.path.join(base, package)
+    return None
+
+
+@pytest.mark.parametrize("name, source, when, close", [
+    ("plain maths of age", FOUNTAIN, 1.0, 5e-6),
+    ("stepped, with drag, a part in the way and a floor", STEPPED, 1.0, 2e-4),
+    ("a loop with a keyed slider", STEPPED + "animate\n  length 3\n  loop\n  key push 0: 0.4, 1.5: 0.8, 3: 0.4\n", 2.0, 2e-4),
+])
+def test_the_page_moves_particles_where_numpy_does(name, source, when, close):
+    """The page's shaders against the reference. `close` is how far 99 in 100 particles may be
+    off, in metres: stepped ones drift by float rounding, and a bounce can magnify that for a few."""
+    sync = pytest.importorskip("playwright.sync_api")
+    chrome, three = _chrome(), _local("three", "build/three.min.js")
+    if chrome is None or three is None:
+        pytest.skip("needs Chrome and `npm install --no-save three@0.147.0` next to the tests")
+    work = tempfile.mkdtemp(prefix="codeshapes_page_")
+    try:
+        html = os.path.join(work, "page.html")
+        page.shape_page(html, source, title=name)
+
+        def serve(route):
+            rest = route.request.url.split("/npm/", 1)[-1].split("?")[0]
+            package, _, path = rest.partition("/")
+            local = os.path.join(os.path.dirname(three), package.rsplit("@", 1)[0], path)
+            if "cdn.jsdelivr.net" in route.request.url and os.path.isfile(local):
+                return route.fulfill(path=local, content_type="application/wasm" if local.endswith(".wasm") else "application/javascript",
+                                     headers={"access-control-allow-origin": "*"})
+            return route.abort()
+        with sync.sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=chrome, headless=True, args=[
+                "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--no-sandbox"])
+            tab = browser.new_page(viewport={"width": 640, "height": 480})
+            problems = []
+            tab.on("pageerror", lambda e: problems.append(str(e)))
+            tab.on("console", lambda m: problems.append(m.text) if m.type == "error" and "ERR_FAILED" not in m.text else None)
+            tab.route("https://**/*", serve)
+            tab.goto("file://" + html)
+            tab.wait_for_function("window.shapeStats !== undefined", timeout=60000)
+            for _ in range(8):
+                tab.evaluate("(t) => window.shapeTime(t)", when)
+                got = tab.evaluate("() => window.particleProbe()")
+                if not got["behind"]:
+                    break
+            stats = tab.evaluate("() => window.shapeStats")
+            browser.close()
+        assert not problems, problems[:2]
+        assert "error" not in stats, stats
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    want = particles.System(parse(source)).at(when)
+    where = np.array(got["where"]).reshape(-1, 4)
+    look = np.array(got["look"]).reshape(-1, 4)
+    shown = where[:, 3] > 0.5
+    assert got["count"] == len(want["alive"]) and got["behind"] == 0
+    assert np.array_equal(shown, want["alive"])
+    off = np.abs(where[shown, :3] - want["position"][shown]).max(axis=1)
+    assert np.percentile(off, 99) < close, (float(np.median(off)), float(np.percentile(off, 99)), float(off.max()))
+    assert np.abs(look[shown, 3] - want["size"][shown]).max() < 1e-6
+    assert np.abs(look[shown, :3] - want["color"][shown]).max() < 1e-4
+
+
+def test_export_takes_a_time():
+    shape = parse(WAVE)
+    still, later = export.build(shape), export.build(shape, {"time": 1.0})
+    assert len(still.verts) == len(later.verts) and np.abs(still.verts - later.verts).max() > 1e-3
