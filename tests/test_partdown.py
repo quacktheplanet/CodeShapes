@@ -1,7 +1,7 @@
-"""Shapes written as Partdown (3D Builds' CAD language).
+"""The CAD export: shapes written as Partdown.
 
 The text is checked here. To also build it and compare it with the mesh, point PARTDOWN_CLI at
-a command that runs the 3D Builds kernel on a project folder; without it those tests skip."""
+a command that builds a Partdown project folder; without it those tests skip."""
 
 import glob
 import os

@@ -1,7 +1,7 @@
 """The command line.
 
     codeshapes build knob.shape -o knob.stl --set dia=0.04      (.stl, .obj or .glb)
-    codeshapes build knob.shape -o knob.part                    (true CAD, for 3D Builds)
+    codeshapes build knob.shape -o knob.part                    (CAD export)
     codeshapes build stone.shape -o stone.glb --bake 2048       (displace as a normal map)
     codeshapes page  knob.shape gear.shape -o models.html
     codeshapes check knob.shape
