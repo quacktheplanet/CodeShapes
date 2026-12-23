@@ -1,6 +1,6 @@
 # Fountain: water thrown up from a spout that falls back, pools in the bowl and fills it
 param push  0.95 0.3 1.6       # How hard the water leaves
-param drops 14000 2000 60000   # How much water: past about 25000 the bowl overflows
+param drops 14000 2000 60000   # How much water: 14000 stays in the bowl, 34000 spills over
 def bowl(u, v) = (0.16 * sin(v * 1.25) * cos(u * tau), 0.16 * sin(v * 1.25) * sin(u * tau), 0.19 - 0.16 * cos(v * 1.25))
 part basin
   surface bowl cap no
