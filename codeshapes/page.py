@@ -552,7 +552,7 @@ void main() {
 }`;
 const INSTANCE_FN = `
 varying vec3 csTint;
-uniform float uTumble, uReach, uLie;
+uniform float uTumble, uReach, uLie, uLift;
 mat3 cs_turn; float cs_scale; vec3 cs_place;
 mat3 csAbout(vec3 a, float t) {              // a turn of t about the axis a
   float c = cos(t), s = sin(t), k = 1.0 - c;
@@ -578,6 +578,7 @@ void csInstance() {
         vec3 X = mix(cs_turn[0], lying, lie);
         X -= Y * dot(X, Y);
         X = dot(X, X) > 1e-8 ? normalize(X) : normalize(lying - Y * dot(lying, Y));
+        if (cs_turn[1].y < 0.0) cs_place.y += lie * uLift * cs_scale;      // lying on its other face, it still rests on the floor, not in it
         cs_turn = mat3(X, Y, cross(X, Y));
       }
     }
@@ -764,7 +765,7 @@ function syncParticles(parts) {
     let sys = systems.get(name);
     if (!sys || sys.made !== made) {
       if (sys) dropSystem(sys);
-      const u = { uTumble: { value: 0 }, uReach: { value: 0 }, uLie: { value: 0 }, uWhen: { value: 0 }, uStart: { value: pr.start }, uLap: { value: 0 }, tEmitP: { value: null }, tEmitN: { value: null }, uEmitCount: { value: pr.emitCount },
+      const u = { uTumble: { value: 0 }, uReach: { value: 0 }, uLie: { value: 0 }, uLift: { value: 0 }, uWhen: { value: 0 }, uStart: { value: pr.start }, uLap: { value: 0 }, tEmitP: { value: null }, tEmitN: { value: null }, uEmitCount: { value: pr.emitCount },
         tPos: { value: null }, tVel: { value: null }, uRow: { value: pr.row }, uDt: { value: pr.dt }, uReset: { value: 0 }, tGrid: { value: null },
         uGridLow: { value: new THREE.Vector3() }, uGridCell: { value: new THREE.Vector3(1, 1, 1) }, uGridReach: { value: 1 }, uAhead: { value: 0 }, uPx: { value: 1 }, uGlow: { value: pr.glow ? 1 : 0 }, uProbeRow: { value: pr.row },
         uBoxLow: { value: new THREE.Vector3() }, tWall: { value: null }, tTally: { value: null }, tWant: { value: null }, tHeld: { value: null }, tGive: { value: null } };
@@ -860,11 +861,13 @@ function syncParticles(parts) {
       hiddenParts.add(pr.shape);
       if (sys.drawn !== by.get(pr.shape)) {
         sys.object.geometry.dispose(); sys.object.geometry = geometry(by.get(pr.shape)); sys.drawn = by.get(pr.shape);
-        const at = sys.object.geometry.getAttribute("position"); let far = 0;      // how far the part reaches from its own middle
-        for (let k = 0; k < at.count; k++) far = Math.max(far, Math.hypot(at.getX(k), at.getY(k), at.getZ(k)));
-        sys.reach = far;
+        const at = sys.object.geometry.getAttribute("position"); let far = 0, low = Infinity, high = -Infinity;
+        for (let k = 0; k < at.count; k++) {       // how far the part reaches from its own middle, and how far below and above it
+          far = Math.max(far, Math.hypot(at.getX(k), at.getY(k), at.getZ(k))); low = Math.min(low, at.getY(k)); high = Math.max(high, at.getY(k));
+        }
+        sys.reach = far; sys.lift = at.count ? low + high : 0;
       }
-      sys.u.uReach.value = sys.reach || 0; sys.u.uTumble.value = pr.tumble ? 1 : 0; sys.u.uLie.value = pr.tumble && pr.floor !== null ? 1 : 0;
+      sys.u.uReach.value = sys.reach || 0; sys.u.uLift.value = sys.lift || 0; sys.u.uTumble.value = pr.tumble ? 1 : 0; sys.u.uLie.value = pr.tumble && pr.floor !== null ? 1 : 0;
     }
   }
 }
