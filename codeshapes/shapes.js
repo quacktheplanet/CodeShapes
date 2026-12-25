@@ -248,6 +248,7 @@ function compile(text) {
         if (!entry) {                        // a def: its body, with its inputs bound to the arguments
           const name = t.v;
           return (s) => {
+            if (s._fns && Object.prototype.hasOwnProperty.call(s._fns, name)) return s._fns[name](...args.map((a) => a(s)));
             const d = s._defs && Object.prototype.hasOwnProperty.call(s._defs, name) ? s._defs[name] : null;
             if (!d) throw new ExprError(`unknown function '${name}'. Available: ${Array.from(new Set(Object.keys(FN).concat(Object.keys(s._defs || {})))).sort().join(", ")}`);
             if (args.length !== d.params.length)
@@ -1774,6 +1775,122 @@ function place(solid, positions) {
   if (positions.length * Math.max(each, 1) > MAX_FACES) throw new ExprError(`${positions.length} copies would be about ${positions.length * each} faces`);
   return join(positions.map((p) => transform(solid, p)));
 }
+// ---- scatter (solids.py's scatter_points, thinned, frames_on and scatter) -----------------
+function scatterPoints(targets, count, seed = 0) {
+  const tri = [];
+  for (const t of targets) if (t && !t.empty) for (const c of trianglesOf(t)) tri.push(c);
+  const nt = tri.length, e1 = new Array(nt), e2 = new Array(nt), cr = new Array(nt), twice = new Float64Array(nt), reach = new Float64Array(nt);
+  let sum = 0;
+  for (let k = 0; k < nt; k++) {
+    const [a, b, c] = tri[k];
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const x = u[1] * w[2] - u[2] * w[1], y = u[2] * w[0] - u[0] * w[2], z = u[0] * w[1] - u[1] * w[0];
+    e1[k] = u; e2[k] = w; cr[k] = [x, y, z];
+    twice[k] = Math.sqrt(x * x + y * y + z * z);
+    sum += twice[k]; reach[k] = sum;
+  }
+  if (!nt || !(sum > 0)) throw new ExprError("there is no surface to scatter on");
+  const points = new Float64Array(3 * count), normals = new Float64Array(3 * count);
+  for (let i = 0; i < count; i++) {
+    const want = hash01(i, seed, 1) * sum;
+    let lo = 0, hi = nt;                         // the first triangle whose running total is past `want`
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (reach[mid] > want) hi = mid; else lo = mid + 1; }
+    const k = Math.min(lo, nt - 1);
+    let a = hash01(i, seed, 2), b = hash01(i, seed, 3);
+    if (a + b > 1) { a = 1 - a; b = 1 - b; }
+    for (let d = 0; d < 3; d++) points[3 * i + d] = tri[k][0][d] + a * e1[k][d] + b * e2[k][d];
+    if (twice[k] > 0) for (let d = 0; d < 3; d++) normals[3 * i + d] = cr[k][d] / twice[k];
+    else normals[3 * i + 2] = 1;
+  }
+  return [points, normals];
+}
+// which of the points numbered in `order` stay when none may be closer than `apart` to one before it that stayed
+function thinned(points, order, apart) {
+  if (!(apart > 0)) return order.slice();
+  const cells = new Map(), limit = apart * apart, out = [];
+  for (const k of order) {
+    const p = [points[3 * k], points[3 * k + 1], points[3 * k + 2]];
+    const cell = p.map((v) => Math.floor(v / apart));
+    let near = false;
+    for (let dx = -1; dx <= 1 && !near; dx++) for (let dy = -1; dy <= 1 && !near; dy++) for (let dz = -1; dz <= 1 && !near; dz++)
+      for (const q of cells.get((cell[0] + dx) + "," + (cell[1] + dy) + "," + (cell[2] + dz)) || []) {
+        const ex = p[0] - q[0], ey = p[1] - q[1], ez = p[2] - q[2];
+        if (ex * ex + ey * ey + ez * ez < limit) { near = true; break; }
+      }
+    if (near) continue;
+    const key = cell.join(",");
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(p);
+    out.push(k);
+  }
+  return out;
+}
+// the two directions across the surface that go with a normal: [x across, y across, the normal]
+function frameOn(n, upright) {
+  if (upright) return [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  const side = Math.abs(n[1]) > 0.999, rx = side ? 1 : 0, ry = side ? 0 : 1;
+  let tx = [ry * n[2], -rx * n[2], rx * n[1] - ry * n[0]];
+  const len = Math.sqrt(tx[0] * tx[0] + tx[1] * tx[1] + tx[2] * tx[2]);
+  tx = [tx[0] / len, tx[1] / len, tx[2] / len];
+  return [tx, [n[1] * tx[2] - n[2] * tx[1], n[2] * tx[0] - n[0] * tx[2], n[0] * tx[1] - n[1] * tx[0]], n];
+}
+function scatter(solid, points, normals, order, scale, spin, sink, upright) {
+  const count = order.length, each = solid.faceCount;
+  if (count * Math.max(each, 1) > MAX_FACES) throw new ExprError(`${count} copies would be about ${count * each} faces`);
+  const v = solid.verts, nv = v.length / 3, copies = [];
+  const at = (value, j) => (isArr(value) ? value[j] : value);
+  order.forEach((k, j) => {
+    const [tx, ty, tz] = frameOn([normals[3 * k], normals[3 * k + 1], normals[3 * k + 2]], upright);
+    const turn = at(spin, j) * Math.PI / 180, c = Math.cos(turn), s = Math.sin(turn), size = at(scale, j), down = at(sink, j);
+    const out = new Float64Array(v.length);
+    for (let i = 0; i < nv; i++) {
+      const lx = (v[3 * i] * c - v[3 * i + 1] * s) * size, ly = (v[3 * i] * s + v[3 * i + 1] * c) * size, lz = v[3 * i + 2] * size - down;
+      for (let d = 0; d < 3; d++) out[3 * i + d] = points[3 * k + d] + lx * tx[d] + ly * ty[d] + lz * tz[d];
+    }
+    copies.push(new Solid(out, solid.quads, solid.tris, solid.ngons, solid.tags));
+  });
+  return join(copies);
+}
+const SCATTER_MAX = 200000;
+// where a `scatter` line puts things: {points, normals, order (the points that stay), names (what its maths can use at each)}
+function scatterSpots(pos, named, scope, others, line) {
+  if (pos.length !== 1 || named.on === undefined) fail(line, "scatter needs how many and what on: `scatter 200 on body`");
+  const count = integer(pos[0], scope, "how many to scatter", 0, SCATTER_MAX);
+  const targets = commas(named.on).map((raw) => {
+    const name = raw.trim();
+    if (!others.has(name)) {
+      const known = [...others.keys()];
+      fail(line, `scatter on '${name}': no part called that is written above this line` + (known.length ? ` (there ${known.length === 1 ? "is" : "are"}: ${known.join(", ")})` : ""));
+    }
+    return others.get(name);
+  });
+  const seed = integer(named.seed ?? 0, scope, "seed");
+  const [points, normals] = scatterPoints(targets, count, seed);
+  const names = (order) => {
+    const col = (from, d) => Float64Array.from(order, (k) => from[3 * k + d]);
+    return Object.assign({}, scope, { x: col(points, 0), y: col(points, 1), z: col(points, 2), nx: col(normals, 0), ny: col(normals, 1), nz: col(normals, 2),
+      i: Float64Array.from(order), rand: Float64Array.from(order, (k) => hash01(k, seed, 5)) });
+  };
+  let order = range(count);
+  if (named.where !== undefined && count) {
+    const chance = evaluate(named.where, names(order));
+    order = order.filter((k) => hash01(k, seed, 4) < (isArr(chance) ? chance[k] : chance));
+  }
+  if (named.apart !== undefined) order = thinned(points, order, number(named.apart, scope, "apart"));
+  return { points, normals, order, names: names(order) };
+}
+function scatterSolid(solid, pos, named, scope, others, line) {
+  const { points, normals, order, names } = scatterSpots(pos, named, scope, others, line);
+  const how = String(named.align ?? "normal").toLowerCase();
+  if (how !== "normal" && how !== "up") fail(line, "align takes `normal` (each copy stands on the surface) or `up` (each stays upright)");
+  const each = (word, dflt) => {
+    const value = evaluate(named[word] ?? dflt, names);
+    if (value instanceof Point) throw new ExprError(POINT_MATHS);
+    if (isArr(value) ? value.some((x) => !isFinite(x)) : !isFinite(value)) throw new ExprError(`${word} came out as something that isn't a number: check the maths`);
+    return value;
+  };
+  return scatter(solid, points, normals, order, each("scale", 1), each("spin", 0), each("sink", 0), how === "up");
+}
 function mirror(solid, axes) {
   let out = [solid];
   for (const axis of String(axes).toLowerCase()) {
@@ -1786,7 +1903,7 @@ function mirror(solid, axes) {
 
 // ---- the language -------------------------------------------------------------------------
 
-const SINGLE_WORD = new Set(["axis", "around", "clockwise", "cap", "as"]);
+const SINGLE_WORD = new Set(["axis", "around", "clockwise", "cap", "as", "align"]);
 const KEYWORDS = {
   move: ["as", "round", "chamfer"], line: ["as", "round", "chamfer"], arc: ["radius", "steps", "clockwise", "as"], curve: ["x", "y", "z", "steps", "as"],
   follow: ["from", "to", "steps", "as"], spline: ["steps", "as"], repeat: [], rect: ["at", "round", "chamfer"], circle: ["at"], gear: ["at", "backlash"], surface: ["around", "along", "cap"], displace: ["refine"], relax: ["strength", "keep"], drape: ["onto", "rounds", "gap", "floor"],
@@ -1796,6 +1913,7 @@ const KEYWORDS = {
   translate: ["x", "y", "z"], rotate: ["x", "y", "z"], scale: ["x", "y", "z"],
   array: ["count", "around", "x", "y", "z"], shell: ["thickness"], smooth: [], close: [],
   bevel: ["width", "segments", "shape", "angle"], at: [], mirror: [],
+  scatter: ["on", "seed", "apart", "where", "scale", "spin", "sink", "align"],
 };
 const PART_MODES = ["add", "subtract", "intersect"];
 const OUTLINE_WORDS = ["rect", "circle", "gear"];      // a whole closed profile in one line
@@ -1811,7 +1929,7 @@ function repeatHeader(rest, line) {
 // what a profile or path command is known by in the plan: its line, or its line and repeat rounds
 const opKey = (line, rounds) => (rounds.length ? `${line}@${rounds.join(".")}` : line);
 const lineOf = (key) => String(key).split("@")[0];
-const SOLID_WORDS = ["revolve", "extrude", "sweep", "loft", "surface", "displace", "relax", "drape", "translate", "rotate", "scale", "array", "smooth", "bevel", "at", "mirror", "color", "roughness", "metal"];
+const SOLID_WORDS = ["revolve", "extrude", "sweep", "loft", "surface", "displace", "relax", "drape", "translate", "rotate", "scale", "array", "smooth", "bevel", "at", "mirror", "scatter", "color", "roughness", "metal"];
 // how a part looks; these change no geometry, so this build only checks them and moves on
 const LOOK_WORDS = ["color", "roughness", "metal"];
 const DETAIL_PRESETS = { draft: 0.003, normal: 0.001, fine: 0.0003 };
@@ -1819,7 +1937,11 @@ const CLASSIC = { segments: 48, arc: 12, curve: 24, path: 32 };
 const DRAFT = { segments: 8, arc: 2, curve: 8, path: 8, round: 2, spline: 8, around: 8, along: 4 };
 const SELECTORS = ["all", "sharp", "vertical", "horizontal", "top", "bottom", "convex", "concave", "cap", "cut", "join"];
 const AFTER_BOOLEANS = ["cut", "join"];
-const RESERVED = ["t", "pi", "tau", "e"];
+const TIME_NAMES = ["time", "frame", "loop"];      // seconds, frames, and 0..1 through the animation
+const RESERVED = ["t", "pi", "tau", "e"].concat(TIME_NAMES);
+const DEFAULT_FPS = 24, ANIMATE_WORDS = ["length", "fps", "loop", "once", "key"], EASES = ["linear", "smooth", "in", "out", "hold"];
+const TOP_WORDS = ["param", "let", "def", "detail", "part", "finish", "animate", "particles"];
+const wordsIn = (text) => String(text).match(/[A-Za-z_]\w*/g) || [];
 
 const fail = (line, message) => { throw new ShapeError(`line ${line}: ${message}`); };
 function commas(text) {          // split at commas outside brackets: `atan2(a, b), 0` is two
@@ -2127,13 +2249,75 @@ function buildPath(ops, scope, res = null, share = 0.5) {
 const isCurved = (ops) => ops.some(([w, , , body]) => ["arc", "curve", "follow", "spline"].includes(w) || (w === "repeat" && isCurved(body)));
 
 // every part in order; a part's maths can measure the distance to one built before it
-function buildAll(parts, scope, res) {
-  const others = new Map();
-  return parts.map(([name, mode, ops]) => {
-    const part = Object.assign({ name, mode }, buildPart(name, ops, scope, res, others));
+// `kept` ([what was built last time, what each part needs]): a part none of whose names has
+// changed is handed back as it was (language.py's _build_all)
+function buildAll(parts, scope, res, kept = null) {
+  const others = new Map(), stamps = [];
+  return parts.map(([name, mode, ops], k) => {
+    let part = null;
+    if (kept) {
+      const [names, measured] = kept[1][k];
+      const stamp = names.filter((n) => typeof scope[n] === "number").map((n) => n + "=" + scope[n]).join(";") + "|" + measured.map((j) => stamps[j]).join("|");
+      stamps.push(stamp);
+      const had = kept[0].get(k);
+      if (had && had[0] === stamp) part = had[1];
+      else { part = Object.assign({ name, mode }, buildPart(name, ops, scope, res, others)); kept[0].set(k, [stamp, part]); }
+    } else part = Object.assign({ name, mode }, buildPart(name, ops, scope, res, others));
     others.set(name, part.solid);
     return part;
   });
+}
+// every piece of text in a part's lines, through profiles, paths and repeats
+function textsOf(ops, out = []) {
+  for (const [, rest, , body] of ops) {
+    if (Array.isArray(rest)) textsOf(rest, out); else out.push(String(rest));
+    if (body) textsOf(body, out);
+  }
+  return out;
+}
+// how far along a key's stretch (0 to 1) counts as, for each word a key can end with
+function ease(kind, u) {
+  if (kind === "smooth") return u * u * (3 - 2 * u);
+  if (kind === "in") return u * u;
+  if (kind === "out") return 1 - (1 - u) * (1 - u);
+  if (kind === "hold") return 0;
+  return u;
+}
+function keyed(stops, now, scope) {
+  const when = stops.map(([w]) => number(w, scope, "a key's time")), value = stops.map(([, v]) => number(v, scope, "a key's value"));
+  for (let k = 1; k < when.length; k++) if (!(when[k] > when[k - 1])) throw new ExprError(`a key's times go up: ${fmtG(when[k])} comes after ${fmtG(when[k - 1])}`);
+  if (now <= when[0]) return value[0];
+  if (now >= when[when.length - 1]) return value[value.length - 1];
+  let k = 0;
+  for (let i = 0; i < when.length; i++) if (when[i] <= now) k = i;
+  const u = (now - when[k]) / (when[k + 1] - when[k]);
+  return value[k] + (value[k + 1] - value[k]) * ease(stops[k + 1][2], u);
+}
+const fmtG = (x) => String(+Number(x).toPrecision(6));
+function animateLine(animation, word, rest, line) {
+  const text = rest.trim();
+  if (word === "loop" || word === "once") {
+    if (text) fail(line, `\`${word}\` takes nothing after it`);
+    animation.mode = word;
+  } else if (word === "length" || word === "fps") {
+    if (!text) fail(line, word === "length" ? "length takes seconds: `length 4`" : "fps takes frames a second: `fps 24`");
+    animation[word] = text;
+  } else {
+    const m = /^([A-Za-z_]\w*)\s+(.+)$/.exec(text);
+    if (!m) fail(line, "a key names a slider, then `time: value` pairs: `key height 0: 0.2, 2: 0.5 smooth, 4: 0.2`");
+    const stops = [];
+    for (const piece of commas(m[2])) {
+      const at = piece.indexOf(":");
+      if (at < 0) fail(line, `each key is \`time: value\`, in seconds (got '${piece.trim()}')`);
+      const when = piece.slice(0, at);
+      let value = piece.slice(at + 1);
+      const how = new RegExp("\\s(" + EASES.join("|") + ")\\s*$").exec(value);
+      if (how) value = value.slice(0, how.index);
+      if (!when.trim() || !value.trim()) fail(line, `each key is \`time: value\`, in seconds (got '${piece.trim()}')`);
+      stops.push([when.trim(), value.trim(), how ? how[1] : "linear"]);
+    }
+    animation.keys.push([m[1], stops, line]);
+  }
 }
 function buildPart(name, ops, scope, res = null, others = new Map()) {
   let profiles = [], path = null, solid = null;
@@ -2239,6 +2423,9 @@ function buildPart(name, ops, scope, res = null, others = new Map()) {
       } else if (word === "drape") {
         if (!solid) fail(line, "drape needs a sheet to lay down: a `surface` (or any part) above it");
         solid = drapeSolid(solid, named, scope, others, line);
+      } else if (word === "scatter") {
+        if (!solid) fail(line, "scatter needs something to copy: put it after revolve, extrude, surface…");
+        solid = scatterSolid(solid, pos, named, scope, others, line);
       } else if (word === "mirror") {
         if (!solid) fail(line, "mirror needs something to mirror");
         const axes = rest.replace(/,/g, " ").split(/\s+/).join("").toLowerCase();
@@ -2254,17 +2441,84 @@ function buildPart(name, ops, scope, res = null, others = new Map()) {
 }
 
 class Shape {
-  constructor(params, parts, finish, lets, detail, defs) {
+  constructor(params, parts, finish, lets, detail, defs, animation, particles) {
     this.params = params; this.parts = parts; this.finish = finish; this.lets = lets || []; this.detail = detail || null; this._cache = null;
     this.defs = defs || {};
+    this.animation = animation || null;      // the `animate` block: {length, fps, mode, keys, line}
+    this.particles = particles || [];        // the `particles` blocks: [[name, lines, line]]
+    this._needs = null; this._built = new Map();
   }
+  // `overrides` may also carry `time` in seconds (or `frame`): language.py's Shape.values
   values(overrides) {
+    overrides = overrides || {};
     const scope = {};
     for (const p of this.params) scope[p.name] = p.default;
     if (Object.keys(this.defs).length) scope._defs = this.defs;
-    for (const [k, v] of Object.entries(overrides || {})) if (k in scope) scope[k] = Number(v);
+    for (const [k, v] of Object.entries(overrides)) if (k in scope && !TIME_NAMES.includes(k)) scope[k] = Number(v);
+    this._clock(scope, overrides);
     for (const [name, source, line] of this.lets) scope[name] = wrapLine(line, () => number(source, scope, name));
     return scope;
+  }
+  // {time, frame, loop, length (or null), fps, mode} at these values
+  clock(overrides) {
+    const s = this.values(overrides);
+    return { time: s.time, frame: s.frame, loop: s.loop, length: s._length, fps: s._fps, mode: s._mode };
+  }
+  _clock(scope, overrides) {
+    const told = this.animation || {}, line = told.line || 0;
+    Object.assign(scope, { time: 0, frame: 0, loop: 0 });
+    const fps = wrapLine(line, () => number(told.fps || DEFAULT_FPS, scope, "fps"));
+    const length = told.length ? wrapLine(line, () => number(told.length, scope, "length")) : null;
+    if (!(fps > 0)) fail(line, "fps is how many frames go by in a second: it has to be above 0");
+    if (length !== null && !(length > 0)) fail(line, "length is how many seconds the animation lasts: it has to be above 0");
+    const given = (k) => overrides[k] !== undefined && overrides[k] !== null;
+    const raw = given("time") ? Number(overrides.time) : given("frame") ? Number(overrides.frame) / fps : 0;
+    if (!isFinite(raw)) throw new ShapeError("time has to be a number of seconds");
+    const mode = told.mode || "loop";
+    let now, phase;
+    if (length === null) { now = raw; phase = raw - Math.floor(raw); }
+    else if (mode === "loop") { now = raw - length * Math.floor(raw / length); phase = now / length; }
+    else { now = Math.min(Math.max(raw, 0), length); phase = now / length; }
+    Object.assign(scope, { time: now, frame: now * fps, loop: phase, _length: length, _fps: fps, _mode: mode });
+    for (const [name, stops, keyLine] of told.keys || []) {
+      if (name in overrides) continue;
+      scope[name] = wrapLine(keyLine, () => keyed(stops, now, scope));
+    }
+  }
+  // for each part: [the names its build reads, the earlier parts it measures against]
+  needs() {
+    if (this._needs) return this._needs;
+    const index = new Map(this.parts.map(([name], k) => [name, k]));
+    this._needs = this.parts.map(([, , ops], k) => {
+      const names = this._reach(textsOf(ops).flatMap(wordsIn));
+      return [[...names].sort(), [...names].filter((n) => index.has(n) && index.get(n) < k).map((n) => index.get(n)).sort((a, b) => a - b)];
+    });
+    return this._needs;
+  }
+  _reach(names) {
+    const todo = [...names], seen = new Set();
+    while (todo.length) {
+      const word = todo.pop();
+      if (seen.has(word)) continue;
+      seen.add(word);
+      if (Object.prototype.hasOwnProperty.call(this.defs, word)) todo.push(...wordsIn(this.defs[word].body));
+    }
+    return seen;
+  }
+  // the names whose values change with time
+  timed() {
+    const timed = new Set(TIME_NAMES.concat(((this.animation || {}).keys || []).map(([n]) => n)));
+    for (const [name, source] of this.lets) if ([...this._reach(wordsIn(source))].some((n) => timed.has(n))) timed.add(name);
+    return timed;
+  }
+  // the names of the parts that change with time
+  moving() {
+    const timed = this.timed();
+    const out = [], moved = new Set();
+    this.needs().forEach(([names, measured], k) => {
+      if (names.some((n) => timed.has(n)) || measured.some((j) => moved.has(j))) { moved.add(k); out.push(this.parts[k][0]); }
+    });
+    return out;
   }
   _detail() {
     if (!this.detail) return ["relative", DETAIL_PRESETS.normal];
@@ -2298,13 +2552,11 @@ class Shape {
   }
   buildParts(overrides) {
     const r = this._resolution();
-    const defaults = {};
-    for (const p of this.params) defaults[p.name] = p.default;
-    const same = !overrides || Object.entries(defaults).every(([k, v]) => !(k in overrides) || Math.abs(Number(overrides[k]) - v) < 1e-15);
-    if (same) return r.parts;
-    const scope = this.values(overrides);
+    const scope = this.values(overrides), start = this.values();
+    if (this.params.map((p) => p.name).concat("time").every((k) => Math.abs(scope[k] - start[k]) < 1e-15)) return r.parts;
     const res = r.tolerance === null ? null : new Resolution("use", r.tolerance, r.plan);
-    return buildAll(this.parts, scope, res);
+    // a part is built again only if a name it reads has changed since it was last built
+    return buildAll(this.parts, scope, res, [this._built, this.needs()]);
   }
   build(overrides) { return join(this.buildParts(overrides).map((p) => p.solid)); }
   // the bevels under `finish`, in order (what combine() takes as its third argument)
@@ -2360,6 +2612,8 @@ function outlineOps(word, rest, line) {
 function parse(source) {
   const params = [], parts = [], finish = [], lets = [], seen = new Set(), defs = {};
   let current = null, block = null, inFinish = false, detail = null, repeats = [];
+  let animation = null, section = null;
+  const groups = [];                       // the `particles` blocks
   String(source).split(/\r?\n/).forEach((raw, k) => {
     const line = k + 1, text = raw.split("#")[0].trimEnd();
     if (!text.trim()) return;
@@ -2369,6 +2623,35 @@ function parse(source) {
     while (repeats.length && indent <= repeats[repeats.length - 1][0]) repeats.pop();
     if (repeats.length && !REPEAT_WORDS.includes(word))
       fail(line, `'${word}' can't be repeated: inside a repeat go move, line, arc, curve, follow, spline and more repeats`);
+    if (word === "animate") {
+      if (animation) fail(line, "a shape has one `animate` block");
+      if (rest.trim()) fail(line, "`animate` takes nothing after it: its lines go underneath (length, fps, loop, once, key)");
+      animation = { length: null, fps: null, mode: "loop", keys: [], line };
+      section = "animate"; block = null;
+      return;
+    }
+    if (word === "particles") {
+      const name = rest.trim();
+      if (!/^[A-Za-z_]\w*$/.test(name)) fail(line, "particles need a name: `particles sparks`, with their lines underneath");
+      if (groups.some((g) => g[0] === name) || parts.some((p) => p[0] === name) || seen.has(name) || name in defs) fail(line, `'${name}' is declared twice`);
+      groups.push([name, [], line]);
+      section = "particles"; block = null;
+      return;
+    }
+    if (section !== null) {
+      if (TOP_WORDS.includes(word)) section = null;
+      else if (section === "particles") {
+        const lines = groups[groups.length - 1][1];
+        if (!PARTICLE_WORDS.includes(word)) fail(line, `under \`particles\` go ${PARTICLE_WORDS.join(", ")}, not '${word}'`);
+        if (word !== "force" && lines.some(([w]) => w === word)) fail(line, `'${word}' is said twice for these particles`);
+        lines.push([word, rest, line]);
+        return;
+      } else if (section === "animate") {
+        if (!ANIMATE_WORDS.includes(word)) fail(line, `under \`animate\` go length, fps, loop, once and key, not '${word}'`);
+        animateLine(animation, word, rest, line);
+        return;
+      }
+    }
     if (word === "finish") { inFinish = true; block = null; return; }
     if (inFinish) {
       if (word === "bevel" || word === "smooth" || word === "normals") {
@@ -2458,9 +2741,741 @@ function parse(source) {
       Array.from(new Set(OUTLINE_WORDS.concat(PROFILE_WORDS, PATH_WORDS, SOLID_WORDS))).sort().join(", "));
   });
   if (!parts.length) throw new ShapeError("nothing to build: describe a profile and a revolve or extrude");
+  for (const [name, , groupLine] of groups) if (parts.some((p) => p[0] === name)) fail(groupLine, `'${name}' is declared twice`);
   const clash = Object.keys(defs).filter((n) => seen.has(n)).sort();
   if (clash.length) fail(defs[clash[0]].line, `'${clash[0]}' is both a def and a param or let`);
-  return new Shape(params, parts, finish, lets, detail, defs);
+  for (const [name, , keyLine] of (animation || {}).keys || [])
+    if (!params.some((p) => p.name === name)) fail(keyLine, `a key moves a slider, and '${name}' isn't one. Sliders: ${params.map((p) => p.name).join(", ") || "none"}`);
+  return new Shape(params, parts, finish, lets, detail, defs, animation, groups);
+}
+
+// ---- particles (particles.py is the reference; this writes the same steps as a shader) ----
+// A particle's life is a timetable: particle i is born every `life` seconds, a fixed part of a
+// life out of step with the others, so only where it is and how fast it goes are carried from
+// step to step, in two float textures. particleProgram() turns a `particles` block into GLSL
+// for WebGL2: `common` (the timetable, births and the block's own maths), `step` (a fragment
+// shader that writes the next state) and `draw` (what a vertex shader needs to place and
+// colour a particle). The page (page.py) runs them; tests/test_particles.py runs them against
+// the numpy reference.
+const PARTICLE_WORDS = ["count", "from", "seed", "life", "burst", "velocity", "speed", "force", "drag", "floor", "collide", "fluid", "size", "color", "alpha", "glow", "water", "shape", "substeps"];
+const P_DEFAULTS = { life: "1", size: "0.004", alpha: "1", seed: "0", substeps: "2", drag: "0" };
+const P_MAX = 2000000, EMIT_MIN = 1024, EMIT_MAX = 65536, EMIT_ROW = 256, GRID = 32, HOPS = 12, NEVER = -1.0e9;
+const FLUID_MAX = 64, WET = 0.5, ROUNDS = 30, EASE = 0.3;        // particles.py says what each is
+const P_MOVING = ["x", "y", "z", "vx", "vy", "vz", "age", "speed"];
+const P_OWN = { x: "cs_P.x", y: "cs_P.y", z: "cs_P.z", vx: "cs_V.x", vy: "cs_V.y", vz: "cs_V.z", nx: "cs_N.x", ny: "cs_N.y", nz: "cs_N.z",
+  age: "cs_age", life: "cs_life", speed: "length(cs_V)", rand: "cs_rand", i: "float(cs_i)" };
+const P_AT_BIRTH = ["rand", "i"];
+// particle i's k-th random number, 0 to 1 (24 bits, so a shader's float gets exactly the same)
+const randOf = (i, k, seed) => (hashU32([i, Math.floor(k), seed, 9]) >>> 8) / 16777216;
+
+function describeParticles(shape, name) {
+  if (!shape.particles.length) throw new ShapeError("this shape has no `particles` block");
+  const block = name === undefined || name === null ? shape.particles[0] : shape.particles.find((b) => b[0] === name);
+  if (!block) throw new ShapeError(`no particles called '${name}' (there are: ${shape.particles.map((b) => b[0]).join(", ")})`);
+  const [title, lines, top] = block, said = {}, parts = shape.parts.map((p) => p[0]);
+  for (const [word, rest, line] of lines) if (word !== "force") said[word] = [rest, line];
+  const dflt = Object.assign({}, P_DEFAULTS, said.shape && !said.size ? { size: "1" } : {}, said.fluid ? { substeps: "4" } : {});
+  const one = (word) => {
+    const [rest, line] = said[word] || [dflt[word] || "", top];
+    if (!rest.trim() || commas(rest).length !== 1) fail(line, `${word} takes one number`);
+    return [rest.trim(), line];
+  };
+  const three = (rest, line, word, example) => {
+    const bits = commas(rest);
+    if (bits.length !== 3) fail(line, `${word} takes three numbers, ${example}`);
+    return bits;
+  };
+  const namedParts = (rest, line, word) => {
+    const names = commas(rest);
+    for (const n of names) if (!parts.includes(n)) fail(line, `${word} '${n}': no part is called that (there ${parts.length === 1 ? "is" : "are"}: ${parts.join(", ")})`);
+    return names;
+  };
+  if (!said.count) fail(top, `particles '${title}' need a \`count\`: how many there are`);
+  const out = { name: title, line: top, count: one("count"), seed: one("seed"), life: one("life"), size: one("size"), alpha: one("alpha"),
+    substeps: one("substeps"), drag: one("drag"), glow: !!said.glow, source: [], burst: null, velocity: null, floor: null, collide: null,
+    shape: null, hasDrag: !!said.drag, fluid: null, water: !!said.water };
+  if (said.water && said.water[0].trim()) fail(said.water[1], "`water` takes nothing after it");
+  if (said.fluid) {
+    const [pos, named] = splitArgs(said.fluid[0], ["sticky"]);
+    if (pos.length !== 1) fail(said.fluid[1], "fluid takes how far apart the particles sit when at rest: `fluid 0.006`");
+    out.fluid = [pos[0], named.sticky ?? "0.1", said.fluid[1]];
+  }
+  if (said.glow && said.glow[0].trim()) fail(said.glow[1], "`glow` takes nothing after it");
+  if (said.from) {
+    out.source = namedParts(said.from[0], said.from[1], "from");
+    if (!out.source.length) fail(said.from[1], "from takes the part (or parts) the particles are born on: `from rim`");
+  }
+  if (said.burst) {
+    const [pos, named] = splitArgs(said.burst[0], ["at"]);
+    if (pos.length) fail(said.burst[1], "burst takes nothing, or when: `burst at 0.5`");
+    out.burst = [named.at ?? "0", said.burst[1]];
+  }
+  if (said.velocity && said.speed) fail(said.speed[1], "say `velocity` (three numbers) or `speed` (along the surface's normal), not both");
+  if (said.velocity) out.velocity = [three(said.velocity[0], said.velocity[1], "velocity", "metres a second: `velocity 0, 0, 0.5`"), said.velocity[1]];
+  else if (said.speed) { const [rest, line] = one("speed"); out.velocity = [[`nx * (${rest})`, `ny * (${rest})`, `nz * (${rest})`], line]; }
+  out.forces = lines.filter(([word]) => word === "force").map(([, rest, line]) => [three(rest, line, "force", "metres a second, each second: `force 0, 0, -9.8`"), line]);
+  const [crest, cline] = said.color || ["1, 1, 1", top];
+  out.color = [three(crest, cline, "color", "red, green and blue from 0 to 1: `color 1, 0.5, 0.1`"), cline];
+  for (const word of ["floor", "collide"]) {
+    if (!said[word]) continue;
+    const [rest, line] = said[word], [pos, named] = splitArgs(rest, ["bounce"]);
+    if (word === "floor") {
+      if (pos.length > 1) fail(line, "floor takes a height: `floor 0 bounce 0.4`");
+      out.floor = [pos.length ? pos[0] : "0", named.bounce ?? "0", line];
+    } else {
+      if (pos.length !== 1) fail(line, "collide takes the part to bounce off: `collide body bounce 0.3`");
+      out.collide = [namedParts(pos[0], line, "collide")[0], named.bounce ?? "0", line];
+    }
+  }
+  if (said.shape) {
+    const names = namedParts(said.shape[0], said.shape[1], "shape");
+    if (names.length !== 1) fail(said.shape[1], "shape takes the part to draw at each particle: `shape ember`");
+    out.shape = names[0];
+  }
+  return out;
+}
+// whether these particles can be worked out directly from their age (particles.py's is_pure)
+function particlesArePure(shape, spec) {
+  if (spec.hasDrag || spec.floor || spec.collide || spec.fluid) return false;
+  const moving = shape.moving();
+  if (spec.source.some((n) => moving.includes(n))) return false;
+  const timed = shape.timed();
+  const uses = (texts, banned) => [...shape._reach(texts.flatMap(wordsIn))].some((w) => banned.has(w));
+  for (const [force] of spec.forces) if (uses(force, new Set([...timed, ...P_MOVING]))) return false;
+  return !(spec.velocity && uses(spec.velocity[0], timed));
+}
+// a part as a grid of distances (particles.py's distance_grid): {low, cell, across, data: Float32Array, x fastest}
+function distanceGrid(solid, across = GRID) {
+  const v = solid.verts, low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < v.length; i += 3) for (let k = 0; k < 3; k++) { low[k] = Math.min(low[k], v[i + k]); high[k] = Math.max(high[k], v[i + k]); }
+  const widest = Math.max(high[0] - low[0], high[1] - low[1], high[2] - low[2]), cell = [0, 0, 0];
+  for (let k = 0; k < 3; k++) {
+    const pad = Math.max((high[k] - low[k]) * 0.15, widest * 0.05) + 1e-9;
+    low[k] -= pad; high[k] += pad;
+  }
+  for (let k = 0; k < 3; k++) cell[k] = (high[k] - low[k]) / (across - 1);
+  const n = across * across * across, points = new Float64Array(3 * n);
+  for (let z = 0, j = 0; z < across; z++) for (let y = 0; y < across; y++) for (let x = 0; x < across; x++, j += 3) {
+    points[j] = low[0] + cell[0] * x; points[j + 1] = low[1] + cell[1] * y; points[j + 2] = low[2] + cell[2] * z;
+  }
+  let d;
+  if (isClosed(solid)) d = signedDistanceTo(points, solid);
+  else { d = distanceTo(points, solid); const thick = 0.5 * Math.max(cell[0], cell[1], cell[2]); for (let j = 0; j < n; j++) d[j] -= thick; }
+  const data = new Float32Array(4 * n), at = (x, y, z) => d[(z * across + y) * across + x], hop = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  for (let z = 0, j = 0; z < across; z++) for (let y = 0; y < across; y++) for (let x = 0; x < across; x++, j++) {
+    const c = [x, y, z];
+    for (let k = 0; k < 3; k++) {
+      const [a, b, e] = hop[k];
+      if (c[k] === 0) data[4 * j + k] = (at(x + a, y + b, z + e) - at(x, y, z)) / cell[k];
+      else if (c[k] === across - 1) data[4 * j + k] = (at(x, y, z) - at(x - a, y - b, z - e)) / cell[k];
+      else data[4 * j + k] = (at(x + a, y + b, z + e) - at(x - a, y - b, z - e)) / (2 * cell[k]);
+    }
+    data[4 * j + 3] = d[j];
+  }
+  return { low, cell, across, data };
+}
+
+// maths as GLSL: the same grammar as compile(), written out as one float expression
+const GLSL_FN = {
+  sin: [1, "sin"], cos: [1, "cos"], tan: [1, "tan"], asin: [1, "asin"], acos: [1, "acos"], atan: [1, "atan"], atan2: [2, "atan"],
+  sqrt: [1, "sqrt"], abs: [1, "abs"], sign: [1, "sign"], floor: [1, "floor"], ceil: [1, "ceil"], round: [1, "roundEven"],
+  exp: [1, "exp"], log: [1, "log"], pow: [2, "csPow"], min: [2, "min"], max: [2, "max"], mod: [2, "mod"], hypot: [2, "csHypot"],
+  clamp: [[1, 3], "clamp"], mix: [3, "mix"], lerp: [3, "mix"], smoothstep: [3, "csSmooth"], radians: [1, "radians"], degrees: [1, "degrees"],
+  fract: [1, "fract"], step: [2, "step"], noise: [[1, 3], "csNoise"], voronoi: [[1, 3], "csVoronoi"],
+};
+const glslNumber = (v) => { const s = String(v); return /[.eE]/.test(s) ? s : s + ".0"; };
+// env: {scope (the numbers in scope), defs, used (Set of scope names read), made (Map def -> GLSL), order ([def names]), stack}
+function glslMaths(text, env, allow, locals = []) {
+  const toks = tokens(String(text));
+  let i = 0;
+  const bad = (why) => { throw new ExprError(`'${text}' is not a valid expression: ${why}`); };
+  const isOp = (v) => toks[i] && toks[i].k === "op" && toks[i].v === v, isKw = (v) => toks[i] && toks[i].k === "kw" && toks[i].v === v;
+  const truth = (a) => `((${a}) != 0.0)`;
+  function expr() {
+    const body = orTest();
+    if (isKw("if")) {
+      i++;
+      const test = orTest();
+      if (!isKw("else")) bad("expected 'else'");
+      i++;
+      const other = expr();
+      return `(${truth(test)} ? (${body}) : (${other}))`;
+    }
+    return body;
+  }
+  function orTest() { let left = andTest(); while (isKw("or")) { i++; left = `float(${truth(left)} || ${truth(andTest())})`; } return left; }
+  function andTest() { let left = notTest(); while (isKw("and")) { i++; left = `float(${truth(left)} && ${truth(notTest())})`; } return left; }
+  function notTest() { if (isKw("not")) { i++; return `float((${notTest()}) == 0.0)`; } return comparison(); }
+  function comparison() {
+    const left = arith(), t = toks[i];
+    if (t && t.k === "op" && ["<", "<=", ">", ">=", "==", "!="].includes(t.v)) {
+      i++;
+      const right = arith(), n = toks[i];
+      if (n && n.k === "op" && ["<", "<=", ">", ">=", "==", "!="].includes(n.v)) throw new ExprError("chained comparisons aren't supported");
+      return `float((${left}) ${t.v} (${right}))`;
+    }
+    return left;
+  }
+  function arith() { let left = term(); while (isOp("+") || isOp("-")) { const op = toks[i++].v; left = `(${left} ${op} ${term()})`; } return left; }
+  function term() {
+    let left = factor();
+    while (toks[i] && toks[i].k === "op" && ["*", "/", "//", "%"].includes(toks[i].v)) {
+      const op = toks[i++].v, right = factor();
+      left = op === "//" ? `floor((${left}) / (${right}))` : op === "%" ? `mod(${left}, ${right})` : `(${left} ${op} ${right})`;
+    }
+    return left;
+  }
+  function factor() { if (isOp("-")) { i++; return `(-${factor()})`; } if (isOp("+")) { i++; return factor(); } return power(); }
+  function power() {
+    const base = atom();
+    if (isOp("[")) throw new ExprError("a point can't be used in particle maths");
+    if (isOp("**")) { i++; return `csPow(${base}, ${factor()})`; }
+    return base;
+  }
+  function atom() {
+    const t = toks[i++];
+    if (!t) bad("it ends too soon");
+    if (t.k === "num") return glslNumber(t.v);
+    if (t.k === "op" && t.v === "(") {
+      const inner = expr();
+      if (isOp(",")) throw new ExprError("a point can't be used in particle maths");
+      if (!isOp(")")) bad("a bracket is not closed");
+      i++;
+      return `(${inner})`;
+    }
+    if (t.k === "name") {
+      const name = t.v;
+      if (name === "True" || name === "False" || name === "None") throw new ExprError(`${name} is not a number`);
+      if (isOp("(")) {
+        i++;
+        const args = [];
+        if (!isOp(")")) for (;;) { args.push(expr()); if (isOp(",")) { i++; continue; } break; }
+        if (!isOp(")")) bad("a function call is not closed");
+        i++;
+        if (name === "rand") {
+          if (args.length > 1) throw new ExprError("rand: takes 0 to 1 arguments, got " + args.length);
+          return `csRandOf(cs_i, ${args.length ? args[0] : "0.0"})`;
+        }
+        const entry = GLSL_FN[name];
+        if (!entry) {
+          if (!Object.prototype.hasOwnProperty.call(env.defs, name))
+            throw new ExprError(`unknown function '${name}'. Available: ${Array.from(new Set(Object.keys(FN).concat(Object.keys(env.defs), "rand"))).sort().join(", ")}`);
+          const d = env.defs[name];
+          if (args.length !== d.params.length)
+            throw new ExprError(`${name} takes ${d.params.length} input${d.params.length !== 1 ? "s" : ""} (${d.params.join(", ")}), got ${args.length} in '${text}'`);
+          if (!env.made.has(name)) {
+            if (env.stack.includes(name)) throw new ExprError(`${name} calls itself, which never finishes`);
+            env.stack.push(name);
+            const body = glslMaths(d.body, env, null, d.params);
+            env.stack.pop();
+            env.made.set(name, `float d_${name}(${d.params.map((p) => "float l_" + p).join(", ")}) { return ${body}; }`);
+            env.order.push(name);
+          }
+          return `d_${name}(${args.join(", ")})`;
+        }
+        const [arity, to] = entry, [lo, hi] = Array.isArray(arity) ? arity : [arity, arity];
+        if (args.length < lo || args.length > hi) throw new ExprError(`${name}: takes ${lo === hi ? lo : lo + " to " + hi} arguments, got ${args.length}`);
+        if (name === "clamp") return `clamp(${args[0]}, ${args[1] || "0.0"}, ${args[2] || "1.0"})`;
+        if (name === "noise" || name === "voronoi") return `${to}(vec3(${args[0]}, ${args[1] || "0.0"}, ${args[2] || "0.0"}))`;
+        return `${to}(${args.join(", ")})`;
+      }
+      if (locals.includes(name)) return "l_" + name;
+      if (Object.prototype.hasOwnProperty.call(P_OWN, name) && (!allow || allow.includes(name))) return P_OWN[name];
+      if (typeof env.scope[name] === "number") { env.used.add(name); return "s_" + name; }
+      if (Object.prototype.hasOwnProperty.call(CONSTANTS, name)) return glslNumber(CONSTANTS[name]);
+      const known = Object.keys(env.scope).filter((k) => !k.startsWith("_")).concat(allow || Object.keys(P_OWN), locals).sort().join(", ") || "nothing";
+      throw new ExprError(`unknown name '${name}' in '${text}'. In scope: ${known}`);
+    }
+    bad(`unexpected '${t.v}'`);
+  }
+  const out = expr();
+  if (i < toks.length) bad(`unexpected '${toks[i].v}'`);
+  return out;
+}
+const GLSL_HELPERS = `
+uint csHash(uint a, uint b, uint c, uint d) {
+  uint h = 0x9E3779B1u;
+  h = (h ^ a) * 0x85EBCA77u; h ^= h >> 13;
+  h = (h ^ b) * 0x85EBCA77u; h ^= h >> 13;
+  h = (h ^ c) * 0x85EBCA77u; h ^= h >> 13;
+  h = (h ^ d) * 0x85EBCA77u; h ^= h >> 13;
+  h = (h ^ (h >> 15)) * 0xC2B2AE3Du;
+  return h ^ (h >> 13);
+}
+uint csHash5(ivec3 p, uint d, uint e) {
+  uint h = 0x9E3779B1u;
+  h = (h ^ uint(p.x)) * 0x85EBCA77u; h ^= h >> 13;
+  h = (h ^ uint(p.y)) * 0x85EBCA77u; h ^= h >> 13;
+  h = (h ^ uint(p.z)) * 0x85EBCA77u; h ^= h >> 13;
+  h = (h ^ d) * 0x85EBCA77u; h ^= h >> 13;
+  h = (h ^ e) * 0x85EBCA77u; h ^= h >> 13;
+  h = (h ^ (h >> 15)) * 0xC2B2AE3Du;
+  return h ^ (h >> 13);
+}
+float csRandOf(int i, float k) { return float(csHash(uint(i), uint(int(floor(k))), uint(CS_SEED), 9u) >> 8) / 16777216.0; }
+float csUnit(uint h) { return float(h >> 8) / 16777216.0; }
+float csPow(float a, float b) {
+  if (a >= 0.0) return pow(a, b);
+  float r = pow(-a, b);
+  return mod(b, 2.0) == 1.0 ? -r : (mod(b, 2.0) == 0.0 ? r : 0.0);
+}
+float csHypot(float a, float b) { return length(vec2(a, b)); }
+float csSmooth(float e0, float e1, float x) {
+  float t = clamp((x - e0) / (e1 - e0 == 0.0 ? 1e-12 : e1 - e0), 0.0, 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+float csNoise(vec3 p) {
+  vec3 f = floor(p), u = p - f;
+  ivec3 c = ivec3(f);
+  u = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+  #define CS_C(dx, dy, dz) csUnit(csHash5(c + ivec3(dx, dy, dz), 0u, 0u))
+  float x00 = mix(CS_C(0, 0, 0), CS_C(1, 0, 0), u.x), x10 = mix(CS_C(0, 1, 0), CS_C(1, 1, 0), u.x);
+  float x01 = mix(CS_C(0, 0, 1), CS_C(1, 0, 1), u.x), x11 = mix(CS_C(0, 1, 1), CS_C(1, 1, 1), u.x);
+  return mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
+}
+float csVoronoi(vec3 p) {
+  ivec3 b = ivec3(floor(p));
+  float best = 1e30;
+  for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) {
+    ivec3 c = b + ivec3(dx, dy, dz);
+    vec3 at = vec3(c) + vec3(csUnit(csHash(uint(c.x), uint(c.y), uint(c.z), 0u)), csUnit(csHash(uint(c.y), uint(c.z), uint(c.x), 0u)), csUnit(csHash(uint(c.z), uint(c.x), uint(c.y), 0u)));
+    best = min(best, length(p - at));
+  }
+  return best;
+}
+`;
+// the GLSL for one `particles` block at these slider values: everything a page needs to run it
+function particleProgram(shape, name, values) {
+  const spec = describeParticles(shape, name), fixed = {};
+  for (const [k, v] of Object.entries(values || {})) if (k !== "time" && k !== "frame") fixed[k] = Number(v);
+  const scope = shape.values(fixed);
+  const length = scope._length, fps = scope._fps, mode = scope._mode, loop = length && mode === "loop" ? length : null;
+  const whole = (said, what, lo, hi) => wrapLine(said[1], () => integer(said[0], scope, what, lo, hi));
+  const count = whole(spec.count, "count", 0, P_MAX), seed = whole(spec.seed, "seed", null, null);
+  const rate = fps * whole(spec.substeps, "substeps", 1, 16), dt = 1 / rate;
+  const burst = spec.burst !== null, pure = particlesArePure(shape, spec), moving = shape.moving();
+  const env = { scope, defs: shape.defs, used: new Set(), made: new Map(), order: [], stack: [] };
+  const g = (text, line, allow) => wrapLine(line, () => glslMaths(text, env, allow || null));
+  const life = g(spec.life[0], spec.life[1], P_AT_BIRTH);
+  const burstAt = burst ? g(spec.burst[0], spec.burst[1], P_AT_BIRTH) : "0.0";
+  const vel = spec.velocity ? spec.velocity[0].map((t) => g(t, spec.velocity[1])) : ["0.0", "0.0", "0.0"];
+  const forces = spec.forces.map(([texts, line]) => `vec3(${texts.map((t) => g(t, line)).join(", ")})`);
+  const drag = g(spec.drag[0], spec.drag[1]);
+  const bounce = spec.collide ? g(spec.collide[1], spec.collide[2]) : "0.0";
+  const floorAt = spec.floor ? g(spec.floor[0], spec.floor[2]) : "0.0", floorBounce = spec.floor ? g(spec.floor[1], spec.floor[2]) : "0.0";
+  const size = g(spec.size[0], spec.size[1]), alpha = g(spec.alpha[0], spec.alpha[1]);
+  const color = spec.color[0].map((t) => g(t, spec.color[1]));
+  if (burst) env.used.add("time");
+  // the run-in: long enough that every particle has been born once before time 0
+  let warm = 0;
+  if (!burst && !pure && !spec.fluid) {              // a fluid starts dry and fills
+    if (loop) warm = loop;
+    else {
+      const few = Math.min(count, 1024), idx = Float64Array.from({ length: few }, (_, k) => k);
+      const names = Object.assign({}, scope, { i: idx, rand: idx.map((k) => randOf(k, 0, seed)), _fns: { rand: (k = 0) => idx.map((j) => randOf(j, k, seed)) } });
+      const lives = wrapLine(spec.life[1], () => evaluate(spec.life[0], names));
+      let most = 0;
+      for (let k = 0; k < few; k++) most = Math.max(most, Math.max(isArr(lives) ? lives[k] : lives, 1e-3));
+      warm = Math.min(most, 60);
+    }
+  }
+  const lead = Math.max(0, Math.ceil(warm * rate - 1e-9)), uniforms = [...env.used].sort();
+  // about how big a particle is drawn (the first one, new-born), for a page that smooths them into a surface
+  let sizeHint = 0.01;
+  try {
+    const first = Object.assign({}, scope, { i: 0, rand: randOf(0, 0, seed), _fns: { rand: (k = 0) => randOf(0, k, seed) }, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, nx: 0, ny: 0, nz: 1, age: 0, life: 1, speed: 0 });
+    const said = evaluate(spec.size[0], first);
+    if (typeof said === "number" && said > 0 && isFinite(said)) sizeHint = said;
+  } catch (e) { sizeHint = 0.01; }
+  const defines = [`#define CS_SEED ${seed}`, `#define CS_COUNT ${count}`, `#define CS_GRID ${GRID}`, `#define CS_EMIT_ROW ${EMIT_ROW}`]
+    .concat(loop ? [`#define CS_LOOP ${glslNumber(loop)}`] : [], burst ? ["#define CS_BURST"] : [], pure ? ["#define CS_PURE"] : [],
+      spec.collide ? ["#define CS_COLLIDE"] : [], spec.floor ? ["#define CS_FLOOR"] : [], spec.hasDrag ? ["#define CS_DRAG"] : []).join("\n");
+  const common = `${defines}
+uniform float uWhen, uStart, uLap;
+uniform highp sampler2D tEmitP, tEmitN;
+uniform int uEmitCount;
+${uniforms.map((n) => `uniform float s_${n};`).join("\n")}
+${GLSL_HELPERS}
+int cs_i; float cs_rand, cs_age, cs_life; vec3 cs_P, cs_V, cs_N;
+${env.order.map((n) => env.made.get(n)).join("\n")}
+float csLife() { return max(${life}, 1e-3); }
+float csBurstAt() { return ${burstAt}; }
+vec3 csVel() { return vec3(${vel.join(", ")}); }
+vec3 csForce() { return vec3(0.0)${forces.map((f) => " + " + f).join("")}; }
+float csDrag() { return ${drag}; }
+float csBounce() { return ${bounce}; }
+float csFloorAt() { return ${floorAt}; }
+float csFloorBounce() { return ${floorBounce}; }
+float csSize() { return ${size}; }
+vec3 csColor() { return vec3(${color.join(", ")}); }
+float csAlpha() { return ${alpha}; }
+struct CsLife { float age; float lap; bool alive; float life; };
+void csSet(int i) { cs_i = i; cs_rand = csRandOf(i, 0.0); cs_P = vec3(0.0); cs_V = vec3(0.0); cs_N = vec3(0.0, 0.0, 1.0); cs_age = 0.0; cs_life = 1.0; }
+CsLife csTimetable() {
+  CsLife L;
+  float life = csLife();
+#ifdef CS_LOOP
+  float laps = max(1.0, floor(CS_LOOP / life + 0.5));
+  life = CS_LOOP / laps;
+#endif
+  L.life = life; cs_life = life;
+#ifdef CS_BURST
+  L.age = s_time - csBurstAt();
+  L.lap = uLap;
+  L.alive = L.age >= 0.0 && L.age <= life;
+#else
+  float run = uWhen + csRandOf(cs_i, 101.0) * life, lap = floor(run / life);
+  L.age = run - lap * life;
+#ifdef CS_PURE
+  L.alive = true;
+#else
+  L.alive = uWhen - L.age >= uStart - 1e-5;
+#endif
+#ifdef CS_LOOP
+  L.lap = mod(lap, laps);
+#else
+  L.lap = lap;
+#endif
+#endif
+  return L;
+}
+void csBirth(float lap, out vec3 x0, out vec3 n0, out vec3 v0) {
+  int e = int(csHash(uint(cs_i), uint(int(lap)), uint(CS_SEED), 7u) % uint(uEmitCount));
+  ivec2 at = ivec2(e % CS_EMIT_ROW, e / CS_EMIT_ROW);
+  x0 = texelFetch(tEmitP, at, 0).xyz; n0 = texelFetch(tEmitN, at, 0).xyz;
+  cs_P = x0; cs_N = n0; cs_V = vec3(0.0); cs_age = 0.0;
+  v0 = csVel();
+}
+`;
+  const stepHead = `#version 300 es
+precision highp float; precision highp int; precision highp sampler2D; precision highp sampler3D;
+uniform sampler2D tPos, tVel;
+uniform int uRow;
+uniform float uDt;
+uniform int uReset;
+layout(location = 0) out vec4 oPos;
+layout(location = 1) out vec4 oVel;
+${common}
+#ifdef CS_COLLIDE
+uniform sampler3D tGrid;
+uniform vec3 uGridLow, uGridCell;
+uniform float uGridReach;
+bool csFeel(vec3 p, out vec3 outward, out float far) {
+  vec3 local = (p - uGridLow) / uGridCell;
+  float top = float(CS_GRID - 1);
+  if (any(lessThan(local, vec3(0.0))) || any(greaterThan(local, vec3(top)))) return false;
+  vec3 base = min(floor(local), vec3(top - 1.0)), f = local - base;
+  ivec3 b = ivec3(base);
+  vec4 sum = vec4(0.0);
+  for (int dz = 0; dz < 2; dz++) for (int dy = 0; dy < 2; dy++) for (int dx = 0; dx < 2; dx++) {
+    float w = (dx == 1 ? f.x : 1.0 - f.x) * (dy == 1 ? f.y : 1.0 - f.y) * (dz == 1 ? f.z : 1.0 - f.z);
+    sum += w * texelFetch(tGrid, b + ivec3(dx, dy, dz), 0);
+  }
+  outward = sum.xyz; far = sum.w;
+  return true;
+}
+#endif
+`;
+  // what is in the way, after a particle has moved from `before` to `p`
+  const blocked = `#ifdef CS_COLLIDE
+    // look along the way it came, in hops no longer than a third of a cell, and stop at the
+    // first one inside: a fast particle can't step over a thin wall
+    vec3 move = p - before, outward;
+    float hops = clamp(ceil(length(move) / uGridReach), 1.0, ${HOPS}.0), far;
+    for (int j = 1; j <= ${HOPS}; j++) {
+      if (float(j) > hops) break;
+      vec3 look = before + move * (float(j) / hops);
+      if (!csFeel(look, outward, far)) continue;
+      float size = length(outward);
+      if (far < 0.0 && size > 1e-9) {
+        outward /= size;
+        p = look - outward * far;
+        float into = dot(v, outward);
+        if (into < 0.0) v -= outward * ((1.0 + bounce) * into);
+        break;
+      }
+    }
+#endif
+#ifdef CS_FLOOR
+    if (p.z < level) { p.z = level; if (v.z < 0.0) v.z = -v.z * floorBounce; }
+#endif`;
+  const born = `  ivec2 ij = ivec2(gl_FragCoord.xy);
+  int i = ij.y * uRow + ij.x;
+  if (uReset == 1) { oPos = vec4(0.0, 0.0, 0.0, ${glslNumber(NEVER)}); oVel = vec4(0.0, 0.0, 0.0, -1.0); return; }
+  vec4 A = texelFetch(tPos, ij, 0), B = texelFetch(tVel, ij, 0);
+  if (i >= CS_COUNT) { oPos = A; oVel = B; return; }
+  csSet(i);
+  CsLife L = csTimetable();
+  vec3 p = A.xyz, v = B.xyz, x0, n0, v0;
+  float stamp = A.w, h = uDt;
+  csBirth(L.lap, x0, n0, v0);`;
+  const step = `${stepHead}void main() {
+${born}
+  if (L.alive && L.lap != stamp) { p = x0; v = v0; stamp = L.lap; h = clamp(L.age, 0.0, uDt); }
+  if (L.alive) {
+    cs_P = p; cs_V = v; cs_N = n0; cs_age = L.age - h;
+    vec3 pull = csForce();
+    float drag = csDrag(), bounce = csBounce(), level = csFloorAt(), floorBounce = csFloorBounce();
+    vec3 before = p;
+    p += v * h + 0.5 * pull * h * h;
+    v += pull * h;
+#ifdef CS_DRAG
+    v *= exp(-drag * h);
+#endif
+${blocked}
+  }
+  oPos = vec4(p, stamp);
+  oVel = vec4(v, L.alive ? 0.0 : -1.0);
+}
+`;
+  // a liquid is stepped in two halves with the box in between: `kick` pushes each particle,
+  // `splat` shares them out over the box's cells, `pile`, `press` (many times) and `give`
+  // settle the flow there (particles.py's settle), and `move` hands that back and moves them
+  let fluid = null;
+  if (spec.fluid) {
+    const apart = wrapLine(spec.fluid[2], () => number(spec.fluid[0], scope, "fluid"));
+    if (!(apart > 0)) fail(spec.fluid[2], "fluid takes how far apart the particles sit when at rest, above 0: `fluid 0.006`");
+    const box = fluidBox(shape.buildParts(fixed).map((p) => p.solid), apart);
+    const tiles = [Math.ceil(Math.sqrt(box.cells[2])), 0];
+    tiles[1] = Math.ceil(box.cells[2] / tiles[0]);
+    const sticky = g(spec.fluid[1], spec.fluid[2]);
+    const boxHead = `uniform vec3 uBoxLow;
+uniform sampler2D tWall;
+const float BOX_CELL = ${glslNumber(box.cell)}, BOX_REST = ${glslNumber((box.cell / apart) ** 3)}, BOX_WET = ${glslNumber(WET)}, BOX_EASE = ${glslNumber(EASE)};
+const ivec3 BOX_CELLS = ivec3(${box.cells.join(", ")});
+const ivec2 BOX_TILES = ivec2(${tiles.join(", ")});
+bool inBox(ivec3 c) { return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, BOX_CELLS)); }
+ivec2 texelOf(ivec3 c) { return ivec2(c.x + BOX_CELLS.x * (c.z % BOX_TILES.x), c.y + BOX_CELLS.y * (c.z / BOX_TILES.x)); }
+ivec3 cellOf(ivec2 px) { ivec2 tile = px / BOX_CELLS.xy; return ivec3(px - tile * BOX_CELLS.xy, tile.y * BOX_TILES.x + tile.x); }
+bool wallAt(ivec3 c) { return inBox(c) && texelFetch(tWall, texelOf(c), 0).r > 0.5; }
+`;
+    const gridHead = `#version 300 es
+precision highp float; precision highp int; precision highp sampler2D;
+${boxHead}uniform sampler2D tTally;
+out vec4 oCell;
+vec4 tallyAt(ivec3 c) { return inBox(c) ? texelFetch(tTally, texelOf(c), 0) : vec4(0.0); }
+bool wetAt(ivec3 c) { return inBox(c) && !wallAt(c) && tallyAt(c).a >= BOX_WET * BOX_REST; }
+vec3 flowAt(ivec3 c) { vec4 t = tallyAt(c); return t.xyz / max(t.a, 1e-9); }
+const ivec3 SIDES[6] = ivec3[6](ivec3(1, 0, 0), ivec3(-1, 0, 0), ivec3(0, 1, 0), ivec3(0, -1, 0), ivec3(0, 0, 1), ivec3(0, 0, -1));
+`;
+    fluid = { apart, low: box.low, cell: box.cell, cells: box.cells, tiles, atlas: [box.cells[0] * tiles[0], box.cells[1] * tiles[1]],
+      rest: (box.cell / apart) ** 3, rounds: ROUNDS,
+      kick: `${stepHead}void main() {
+${born}
+  if (L.alive && L.lap != stamp) { p = x0; v = v0; stamp = L.lap; h = clamp(L.age, 0.0, uDt); }
+  if (L.alive) {
+    cs_P = p; cs_V = v; cs_N = n0; cs_age = L.age - h;
+    v += csForce() * h;
+#ifdef CS_DRAG
+    v *= exp(-csDrag() * h);
+#endif
+  }
+  oPos = vec4(p, stamp);
+  oVel = vec4(v, L.alive ? h : -1.0);
+}
+`,
+      splatVertex: `#version 300 es
+precision highp float; precision highp int; precision highp sampler2D;
+uniform sampler2D tPos, tVel;
+uniform int uRow;
+${boxHead}out vec4 vSum;
+void main() {
+  int id = gl_VertexID / 8, corner = gl_VertexID % 8;
+  ivec2 ij = ivec2(id % uRow, id / uRow);
+  vec4 A = texelFetch(tPos, ij, 0), B = texelFetch(tVel, ij, 0);
+  vec3 local = (A.xyz - uBoxLow) / BOX_CELL - 0.5, base = floor(local), f = local - base;
+  ivec3 d = ivec3(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1), c = ivec3(base) + d;
+  vec3 each = mix(1.0 - f, f, vec3(d));
+  float w = each.x * each.y * each.z;
+  bool ok = B.w >= 0.0 && id < ${count} && inBox(c);
+  vec2 atlas = vec2(BOX_CELLS.xy * BOX_TILES);
+  gl_Position = ok ? vec4((vec2(texelOf(c)) + 0.5) / atlas * 2.0 - 1.0, 0.0, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
+  gl_PointSize = 1.0;
+  vSum = vec4(B.xyz * w, w);
+}
+`,
+      splatFragment: "#version 300 es\nprecision highp float;\nin vec4 vSum;\nout vec4 oCell;\nvoid main() { oCell = vSum; }\n",
+      // how fast each wet cell is piling up, less a share of any crowding: (that, wet or not)
+      pile: `${gridHead}uniform float uDt;
+void main() {
+  ivec3 c = cellOf(ivec2(gl_FragCoord.xy));
+  if (!wetAt(c)) { oCell = vec4(0.0); return; }
+  vec3 mine = flowAt(c);
+  float piling = 0.0;
+  for (int k = 0; k < 6; k++) {
+    ivec3 n = c + SIDES[k];
+    float own = mine[k / 2], through = wallAt(n) ? 0.0 : (wetAt(n) ? 0.5 * (own + flowAt(n)[k / 2]) : own);
+    piling += (k % 2 == 0 ? 1.0 : -1.0) * through;
+  }
+  oCell = vec4(piling / BOX_CELL - BOX_EASE * max(tallyAt(c).a / BOX_REST - 1.0, 0.0) / uDt, 1.0, 0.0, 0.0);
+}
+`,
+      // once round: each wet cell takes the average of its neighbours' pressure
+      press: `${gridHead}uniform sampler2D tWant, tHeld;
+void main() {
+  ivec3 c = cellOf(ivec2(gl_FragCoord.xy));
+  vec4 want = inBox(c) ? texelFetch(tWant, texelOf(c), 0) : vec4(0.0);
+  if (want.g < 0.5) { oCell = vec4(0.0); return; }
+  float total = 0.0, open = 0.0;
+  for (int k = 0; k < 6; k++) {
+    ivec3 n = c + SIDES[k];
+    if (wallAt(n)) continue;
+    open += 1.0;
+    if (inBox(n) && texelFetch(tWant, texelOf(n), 0).g > 0.5) total += texelFetch(tHeld, texelOf(n), 0).r;
+  }
+  oCell = vec4(open > 0.0 ? (total - BOX_CELL * BOX_CELL * want.r) / open : 0.0, 0.0, 0.0, 0.0);
+}
+`,
+      // the flow gives way down the slope of the pressure: (how each wet cell's flow changed, wet or not)
+      give: `${gridHead}uniform sampler2D tWant, tHeld;
+float heldAt(ivec3 n, float mine) {
+  if (wallAt(n)) return mine;
+  return inBox(n) && texelFetch(tWant, texelOf(n), 0).g > 0.5 ? texelFetch(tHeld, texelOf(n), 0).r : 0.0;
+}
+void main() {
+  ivec3 c = cellOf(ivec2(gl_FragCoord.xy));
+  if (!inBox(c) || texelFetch(tWant, texelOf(c), 0).g < 0.5) { oCell = vec4(0.0); return; }
+  float mine = texelFetch(tHeld, texelOf(c), 0).r;
+  vec3 slope = vec3(heldAt(c + SIDES[0], mine) - heldAt(c + SIDES[1], mine), heldAt(c + SIDES[2], mine) - heldAt(c + SIDES[3], mine),
+    heldAt(c + SIDES[4], mine) - heldAt(c + SIDES[5], mine)) / (2.0 * BOX_CELL);
+  oCell = vec4(-slope, 1.0);
+}
+`,
+      move: `${stepHead}${boxHead}uniform sampler2D tTally, tGive;
+float csSticky() { return ${sticky}; }
+void main() {
+  ivec2 ij = ivec2(gl_FragCoord.xy);
+  int i = ij.y * uRow + ij.x;
+  vec4 A = texelFetch(tPos, ij, 0), B = texelFetch(tVel, ij, 0);
+  if (i >= CS_COUNT || B.w < 0.0) { oPos = A; oVel = B; return; }
+  csSet(i);
+  CsLife L = csTimetable();
+  vec3 p = A.xyz, v = B.xyz, x0, n0, v0;
+  float h = B.w;
+  csBirth(L.lap, x0, n0, v0);
+  cs_P = p; cs_V = v; cs_N = n0; cs_age = L.age - h;
+  float bounce = csBounce(), level = csFloorAt(), floorBounce = csFloorBounce(), sticky = clamp(csSticky(), 0.0, 1.0);
+  vec3 local = (p - uBoxLow) / BOX_CELL - 0.5, base = floor(local), f = local - base, change = vec3(0.0), along = vec3(0.0);
+  float share = 0.0;
+  for (int k = 0; k < 8; k++) {
+    ivec3 d = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1), c = ivec3(base) + d;
+    if (!inBox(c)) continue;
+    vec4 gave = texelFetch(tGive, texelOf(c), 0);
+    if (gave.a < 0.5) continue;
+    vec3 each = mix(1.0 - f, f, vec3(d));
+    float w = each.x * each.y * each.z;
+    vec4 t = texelFetch(tTally, texelOf(c), 0);
+    change += w * gave.xyz;
+    along += w * (t.xyz / max(t.a, 1e-9) + gave.xyz);
+    share += w;
+  }
+  if (share > 1e-6) {
+    change /= share; along /= share;
+    v = (v + change) + (along - (v + change)) * sticky;
+  }
+  vec3 before = p;
+  p += v * h;
+${blocked}
+  oPos = vec4(p, A.w);
+  oVel = vec4(v, 0.0);
+}
+`,
+    };
+  }
+  // for a vertex shader: csParticle(i) leaves where it is (Z up), how fast, its size, colour and whether to show it
+  const draw = `${common}
+#ifndef CS_PURE
+uniform highp sampler2D tPos, tVel;
+uniform int uRow;
+uniform float uAhead;
+#endif
+vec3 cs_at, cs_going, cs_tint; float cs_size, cs_alpha; bool cs_show;
+void csParticle(int i) {
+  csSet(i);
+  CsLife L = csTimetable();
+  vec3 x0, n0, v0;
+  csBirth(L.lap, x0, n0, v0);
+#ifdef CS_PURE
+  vec3 pull = csForce();
+  cs_at = x0 + v0 * L.age + 0.5 * pull * L.age * L.age;
+  cs_going = v0 + pull * L.age;
+  cs_show = L.alive;
+#else
+  ivec2 ij = ivec2(i % uRow, i / uRow);
+  vec4 A = texelFetch(tPos, ij, 0);
+  cs_going = texelFetch(tVel, ij, 0).xyz;
+  cs_at = A.xyz + cs_going * uAhead;
+  cs_show = L.alive && A.w == L.lap;
+#endif
+  cs_P = cs_at; cs_V = cs_going; cs_N = n0; cs_age = L.age;
+  cs_size = csSize(); cs_tint = csColor(); cs_alpha = csAlpha();
+  if (i >= CS_COUNT) cs_show = false;
+}
+`;
+  // for checking: every particle as it would be drawn, written to two textures (where + shown, colour + size)
+  const probe = `#version 300 es
+precision highp float; precision highp int; precision highp sampler2D;
+uniform int uProbeRow;
+layout(location = 0) out vec4 oA;
+layout(location = 1) out vec4 oB;
+${draw}
+void main() {
+  ivec2 ij = ivec2(gl_FragCoord.xy);
+  csParticle(ij.y * uProbeRow + ij.x);
+  oA = vec4(cs_at, cs_show ? 1.0 : 0.0);
+  oB = vec4(cs_tint, cs_size);
+}
+`;
+  return { name: spec.name, spec, count, seed, burst, pure, loop, length, mode, fps, rate, dt, lead, start: -lead * dt, glow: spec.glow, shape: spec.shape, probe,
+    source: spec.source, collide: spec.collide ? spec.collide[0] : null, uniforms, row: Math.max(1, Math.ceil(Math.sqrt(count))),
+    emitCount: spec.source.length ? Math.min(EMIT_MAX, Math.max(EMIT_MIN, count)) : 1, emitRow: EMIT_ROW, grid: GRID, never: NEVER,
+    sourceMoves: spec.source.some((n) => moving.includes(n)), collideMoves: !!spec.collide && moving.includes(spec.collide[0]),
+    common, step, draw, fixed, fluid, water: spec.water, sizeHint, floor: spec.floor ? wrapLine(spec.floor[2], () => number(spec.floor[0], scope, "floor")) : null };
+}
+// the box a fluid is worked out in (particles.py's fluid_box): {low, cell, cells: [x, y, z]}
+function fluidBox(solids, spacing) {
+  const low = [Infinity, Infinity, Infinity], high = [-Infinity, -Infinity, -Infinity];
+  for (const s of solids) if (s && !s.empty) for (let i = 0; i < s.verts.length; i += 3) for (let k = 0; k < 3; k++) { low[k] = Math.min(low[k], s.verts[i + k]); high[k] = Math.max(high[k], s.verts[i + k]); }
+  const pad = 0.25 * Math.max(high[0] - low[0], high[1] - low[1], high[2] - low[2]) + 4 * spacing;
+  for (let k = 0; k < 3; k++) { low[k] -= pad; high[k] += pad; }
+  const cell = Math.max(2 * spacing, Math.max(high[0] - low[0], high[1] - low[1], high[2] - low[2]) / FLUID_MAX);
+  return { low, cell, cells: [0, 1, 2].map((k) => Math.min(Math.max(Math.ceil((high[k] - low[k]) / cell), 2), FLUID_MAX)) };
+}
+// which cells of a fluid's box are inside something solid (particles.py's System._wall): a Float32Array, one number a cell, laid out as the box's atlas
+function fluidWalls(program, grid) {
+  const { low, cell, cells, tiles, atlas } = program.fluid, out = new Float32Array(atlas[0] * atlas[1]);
+  for (let z = 0; z < cells[2]; z++) for (let y = 0; y < cells[1]; y++) for (let x = 0; x < cells[0]; x++) {
+    const at = [low[0] + cell * (x + 0.5), low[1] + cell * (y + 0.5), low[2] + cell * (z + 0.5)];
+    let wall = program.floor !== null && at[2] < program.floor;
+    if (!wall && grid) {
+      const top = grid.across - 1, local = at.map((v, k) => (v - grid.low[k]) / grid.cell[k]);
+      if (local.every((v) => v >= 0 && v <= top)) {
+        const base = local.map((v) => Math.min(Math.floor(v), top - 1)), f = local.map((v, k) => v - base[k]);
+        let far = 0;
+        for (let dz = 0; dz < 2; dz++) for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++)
+          far += (dx ? f[0] : 1 - f[0]) * (dy ? f[1] : 1 - f[1]) * (dz ? f[2] : 1 - f[2]) * grid.data[4 * (((base[2] + dz) * grid.across + base[1] + dy) * grid.across + base[0] + dx) + 3];
+        wall = far < 0;
+      }
+    }
+    if (wall) out[(y + cells[1] * Math.floor(z / tiles[0])) * atlas[0] + x + cells[0] * (z % tiles[0])] = 1;
+  }
+  return out;
+}
+// where the particles are born: {points, normals} as Float32Arrays of xyz0, a texture EMIT_ROW wide
+function emitTable(program, parts) {
+  const many = program.emitCount, rows = Math.ceil(many / EMIT_ROW);
+  const points = new Float32Array(EMIT_ROW * rows * 4), normals = new Float32Array(EMIT_ROW * rows * 4);
+  if (!program.source.length) { normals[2] = 1; return { points, normals, width: EMIT_ROW, height: rows }; }
+  const by = new Map(parts.map((p) => [p.name, p.solid]));
+  const [p, n] = scatterPoints(program.source.map((s) => by.get(s)), many, program.seed);
+  for (let k = 0; k < many; k++) for (let d = 0; d < 3; d++) { points[4 * k + d] = p[3 * k + d]; normals[4 * k + d] = n[3 * k + d]; }
+  return { points, normals, width: EMIT_ROW, height: rows };
+}
+// what the shaders' uniforms are at one moment of the particles' clock: {when, lap, s: {name: value}}
+function particleClock(shape, program, when) {
+  const scope = shape.values(Object.assign({}, program.fixed, { time: when })), s = {};
+  for (const n of program.uniforms) s[n] = scope[n];
+  return { when, lap: program.loop ? Math.floor(when / program.loop + 1e-9) : 0, s, time: scope.time };
 }
 
 // ---- booleans, with Manifold (csg.py does the same in Python) ----------------------------
@@ -3423,7 +4438,8 @@ function polygonsOf(cut) {
   return { polys, owners };
 }
 
-const CodeShapes = { parse, evaluate, splitArgs, ExprError, ShapeError, Solid, join, triangulate, combine, polygonsOf };
+const CodeShapes = { parse, evaluate, splitArgs, ExprError, ShapeError, Solid, join, triangulate, combine, polygonsOf,
+  scatterPoints, describeParticles, particleProgram, emitTable, particleClock, distanceGrid, fluidBox, fluidWalls, randOf };
 if (typeof module !== "undefined" && module.exports) module.exports = CodeShapes;
 else root.CodeShapes = CodeShapes;
 })(typeof self !== "undefined" ? self : this);

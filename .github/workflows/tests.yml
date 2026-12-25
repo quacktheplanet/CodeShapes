@@ -25,5 +25,7 @@ jobs:
         with:
           node-version: 22
       - run: pip install -e ".[test]"
-      - run: npm install --no-save manifold-3d@4.0.0
+      # three.js is for the page test (tests/test_motion.py), which also needs Chrome and `pip install playwright`,
+      # and skips without them
+      - run: npm install --no-save manifold-3d@4.0.0 three@0.147.0
       - run: python -m pytest

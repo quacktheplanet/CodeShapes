@@ -1,0 +1,33 @@
+# Confetti: a popper that goes off once; every piece is a little part of its own
+param pieces 900 100 6000      # How many pieces
+param bang   1.1 0.4 2         # How hard it goes off
+part tube
+  profile
+    move 0.012, 0
+    line 0.022, 0.09
+    shell 0.0015
+  revolve
+  color 0.85, 0.2, 0.3
+part mouth
+  circle 0.02
+  extrude 0.002
+  translate z 0.088
+  color 0.2, 0.2, 0.22
+part flake
+  rect 0.008, 0.004
+  extrude 0.0004
+particles confetti
+  count pieces
+  from mouth
+  burst at 0.4 + 0.15 * rand(9)
+  life 2.2 + rand
+  velocity bang * 0.45 * (rand(1) - 0.5), bang * 0.45 * (rand(2) - 0.5), bang * (0.7 + 0.6 * rand(3))
+  force 0.25 * sin(time * 3 + i), 0.25 * cos(time * 2.3 + i * 1.7), -1.6
+  drag 1.4
+  floor 0 bounce 0.1
+  shape flake
+  size 1 + rand(4)
+  color 0.5 + 0.5 * sin(i * 2.4), 0.5 + 0.5 * sin(i * 2.4 + 2.1), 0.5 + 0.5 * sin(i * 2.4 + 4.2)
+animate
+  length 4
+  once

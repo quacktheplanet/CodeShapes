@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.14.0 (December 2026)
+
+Shapes move. Time, scatter and particles, in the package and the browser build alike.
+
+- **Time.** `time` (seconds), `frame` and `loop` (0 to 1 through the animation) can be used in
+  any maths. A new `animate` block sets a `length`, `fps`, `loop` or `once`, and `key` lines
+  that move sliders over time (`key height 0: 0.2, 2: 0.3 smooth, 4: 0.2`; a key can arrive
+  `linear`, `smooth`, `in`, `out` or `hold`). Counts are still worked out once, so every frame
+  has the same vertices and faces. The package and the browser build agree on every vertex at
+  every time tried.
+- **Only what changed is rebuilt.** Each part is read for the names it uses. Moving a slider,
+  or the clock, builds again only the parts that read it (or that measure against one that
+  does); the rest are kept.
+- **Scatter.** `scatter 500 on hill apart 0.004 where nz scale 0.5 + rand spin 360 * rand`
+  puts a copy of a part at each of n places spread evenly over other parts. The places come
+  from the language's integer hash, so both builds put them in the same spots, and more
+  copies keep the first ones where they were.
+- **Particles.** A `particles` block: born on a part (`from`), with `life`, `velocity` or
+  `speed`, `force`, `drag`, a `floor`, `collide` with a part, `burst`, `size`, `color`,
+  `alpha`, `glow`, and `shape` to draw a part at each one. `codeshapes/particles.py` is the
+  reference, in numpy. Particles moved only by a steady pull are worked out directly from
+  their age, with nothing stepped. In a looping animation the lives are trimmed to fit, and
+  the state after one more loop is the state at the start (to under a nanometre in the
+  test, collisions included).
+- **Particles on the graphics card.** The browser build writes a block's lines as GLSL
+  (WebGL 2). The page keeps position and velocity in two float textures and steps every
+  particle in one draw. Run in headless Chrome against the reference, plain-maths particles
+  agree to under a micrometre, and 99 in 100 stepped ones to under 0.2 mm on clouds half a
+  metre to a metre across (a bounce magnifies float rounding; the worst seen was 5 mm).
+- **The live page plays.** A shape that moves or has particles gets a play button and a time
+  bar. Keyed sliders are shown moving. Meshes of parts that didn't change are kept.
+- **Export.** `--time` and `--frame` build one moment. `--frames` writes the animation: one
+  `.glb` that plays (every frame a morph target; it passes the Khronos validator), or a file
+  for each frame with `#` in the name. A `.ply` output writes the particles as a point cloud.
+  `codeshapes check` reports what moves and how each particles block is worked out.
+- **Liquids.** `fluid 0.006` makes a block's particles keep that far apart: each step they
+  are shared out over a box of cells and the flow there is made one a liquid could have, so
+  water poured into a bowl collects, levels, fills it and spills over. In the test, 1,900
+  drops that lay in one 5 mm layer without it make a pool 3 cm deep with it. The page runs
+  the same steps on the graphics card and agrees with the reference to under a micrometre
+  over the first 24 steps; after that the two are compared as a whole.
+- **Water.** `water` draws a block's particles as one smooth surface, lit from its slope,
+  instead of dots.
+- **Fixed: water showed through the part holding it.** Along a bowl's edges, water lying
+  inside was drawn on the outside. Smoothing the water's depth was bringing hidden water
+  forward. The shape's parts now go into that picture's depth first, so what they hide never
+  enters it. Seen from underneath, about a thousand stray pixels became none.
+- **Fixed: a page opened out of sight came up empty.** A page loaded in a frame that was
+  hidden or had no size yet (a panel that opens later) worked out its view from that empty
+  size, so the model was never in the picture. It is now framed when the page first gets a
+  size, and the page follows its drawing area's size as well as the window's.
+- **Fixed: fast particles went through thin walls.** A drop moving more than a wall's
+  thickness in one step stepped over it: in the fountain, 839 of about 2,000 landed drops
+  ended up under the bowl. Each step now looks along the particle's path, on a finer grid
+  (32 points across, not 24), and none do.
+- **Five examples**: `pulse`, `meadow`, `fountain`, `sparkler`, `confetti`.
+- Not done: moving shapes are rebuilt on the processor, not in a shader; a moving glTF has no
+  UVs; particles are drawn by the page only; water doesn't bend light; the page still uses
+  three.js 0.147 and WebGL 2; there is no Blender side. See the roadmap.
+
+Also in this version, from the `partdown-export` branch:
+
+- **CAD export.** `codeshapes build knob.shape -o knob.part` writes the shape as a true solid,
+  in Partdown (a text CAD format), with sliders kept live. A shape that moves is written as it stands at
+  one moment; `scatter` stops with a message and particles stay behind.
+- **`rect`, `circle` and `gear`**: a whole outline in one line; `gear` has involute teeth.
+- **Fixed: sweeps were pinched at corners** and twisted between them. A pipe now keeps its full
+  width round a bend. Every swept shape changes a little (a spring's wire by 0.03 mm).
+- The gear example uses `gear`, so it is a different gear from before.
+
 ## 0.13.0 (December 2026)
 
 - **Round corners at any angle.** A corner where three bevelled edges meet used to get a

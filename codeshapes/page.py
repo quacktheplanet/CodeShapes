@@ -156,6 +156,12 @@ details.src textarea:focus-visible { outline: 2px solid var(--accent); outline-o
 .pick select { width: 100%; font: inherit; font-size: 16px; font-weight: 600; color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
 .pick select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .pick[hidden] { display: none; }
+.clock { display: flex; align-items: center; gap: 10px; }
+.clock[hidden] { display: none; }
+.clock button { flex: none; width: 34px; height: 30px; font: inherit; font-size: 13px; color: var(--accent); background: none; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.clock button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.clock output { flex: none; min-width: 58px; text-align: right; font-family: var(--mono); font-size: 14px; font-variant-numeric: tabular-nums; color: var(--accent); }
+.ctl.keyed label::after { content: " · keyed"; color: var(--muted); font-weight: 500; letter-spacing: 0; text-transform: none; }
 #status { max-width: min(560px, calc(100% - 32px)); }
 </style>
 <div id="stage"></div>
@@ -165,6 +171,7 @@ details.src textarea:focus-visible { outline: 2px solid var(--accent); outline-o
     <p class="sub" id="subtitle"></p>
   </div>
   <label class="pick" id="pick" hidden><select id="example" aria-label="Example model"></select></label>
+  <div class="clock" id="clock" hidden><button type="button" id="play" aria-label="Pause">❚❚</button><input type="range" id="scrub" min="0" max="1" step="0.001" value="0" aria-label="Time"><output id="now" for="scrub">0.00 s</output></div>
   <div class="controls" id="controls"></div>
   <div class="notes" id="notes"></div>
   <details class="src" id="src"><summary>Edit the model</summary><textarea id="source" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="The model's source"></textarea><div class="err" id="err" role="alert"></div></details>
@@ -268,11 +275,34 @@ function geometry(solid) {
 
 const values = {};
 data.params.forEach((p) => { values[p.name] = p.default; });
-let framed = false, pending = false, homeView = null, last = null, fitV = 1, fitH = 1, engineFailed = false;
+let framed = false, sized = false, pending = false, homeView = null, last = null, fitV = 1, fitH = 1, engineFailed = false;
+// time: a clock the page keeps, shown when something in the shape moves or it has particles
+const clock = { t: 0, playing: true, shown: false, moving: false, length: null, mode: "loop", keyed: new Set(), last: 0 };
+const clockEl = document.getElementById("clock"), playBtn = document.getElementById("play"), scrub = document.getElementById("scrub"), nowOut = document.getElementById("now");
+// what the shape is built with: the sliders (not the ones the animation has keys for) and the time
+const fixed = () => { const out = {}; for (const k of Object.keys(values)) if (!clock.keyed.has(k)) out[k] = values[k]; return out; };
+const at = () => Object.assign(fixed(), { time: clock.t });
+function setPlaying(on) { clock.playing = on; playBtn.textContent = on ? "❚❚" : "▶"; playBtn.setAttribute("aria-label", on ? "Pause" : "Play"); }
+function showTime() { scrub.value = clock.t; nowOut.textContent = clock.t.toFixed(2) + " s"; }
+function setupClock() {
+  let c;
+  try { c = shape.clock(fixed()); } catch (e) { return; }
+  clock.length = c.length; clock.mode = c.mode;
+  clock.keyed = new Set(shape.animation ? shape.animation.keys.map((k) => k[0]) : []);
+  clock.moving = shape.moving().length > 0;
+  clock.shown = clock.moving || shape.particles.length > 0;
+  clockEl.hidden = !clock.shown;
+  const span = c.length || 10;
+  scrub.max = span; scrub.step = span / 1000;
+  if (!clock.shown || (c.length && clock.t > c.length)) clock.t = 0;
+  showTime();
+}
+playBtn.addEventListener("click", () => { if (!clock.playing && clock.length && clock.mode === "once" && clock.t >= clock.length) clock.t = 0; setPlaying(!clock.playing); });
+scrub.addEventListener("input", () => { clock.t = Number(scrub.value); setPlaying(false); showTime(); if (clock.moving) build(); });
 function home(centre, radius) {
   // far enough back that the whole model fits the part of the screen the panel leaves free
   if (centre) homeView = { target: centre.clone(), radius };
-  if (!homeView) return;
+  if (!homeView || !sized) return;            // a page opened out of sight has no size yet: it is framed when it gets one
   const t = Math.tan(camera.fov * Math.PI / 360), half = Math.atan(Math.min(t * fitV, t * camera.aspect * fitH));
   const dir = new THREE.Vector3(1.9, 1.1, 2.3).normalize();
   camera.position.copy(homeView.target).addScaledVector(dir, homeView.radius / Math.sin(half));
@@ -298,8 +328,8 @@ function build() {
   const t0 = performance.now();
   let parts, cut = null;
   try {
-    parts = shape.buildParts(values);
-    const bevels = shape.finishBevels(values);
+    parts = shape.buildParts(at());
+    const bevels = shape.finishBevels(at());
     if (bevels.length || parts.some((p) => !p.solid.empty && (p.mode !== "add" || (p.bevel && p.bevel.length)))) {
       if (engineFailed) parts = parts.filter((p) => p.mode === "add");   // show what we can
       else if (!wasm) { loadEngine(); return; }  // builds again as soon as the engine is in
@@ -307,8 +337,12 @@ function build() {
     }
   } catch (e) { showError(e.message); return; }
   errBox.textContent = "";
+  try { syncParticles(parts); } catch (e) { showError(e.message); return; }
   last = { parts, cut };
-  holder.children.forEach((m) => m.geometry.dispose());
+  // a part that is the same solid as last time keeps its mesh: only what moved is made again
+  const had = new Map();
+  if (!cut) for (const m of holder.children) if (m.userData.solid) had.set(m.userData.solid, m);
+  holder.children.forEach((m) => { if (cut || !parts.some((p) => p.solid === m.userData.solid)) m.geometry.dispose(); });
   holder.clear();
   let faces = 0;
   if (cut) {
@@ -323,13 +357,15 @@ function build() {
       const name = who >= 0 ? parts[who].name : "shape";
       const mesh = new THREE.Mesh(geometry({ verts: cut.verts, polygons: () => tris }), material(who >= 0 && parts[who].mode === "add" ? name : (parts.find((p) => p.mode === "add") || { name }).name));
       mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = name;
+      mesh.visible = !hiddenParts.has(name);
       holder.add(mesh);
     }
     faces = cut.tris.length / 3;
   } else {
     for (const part of parts) {
-      const mesh = new THREE.Mesh(geometry(part.solid), material(part.name));
-      mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = part.name;
+      const mesh = had.get(part.solid) || new THREE.Mesh(geometry(part.solid), material(part.name));
+      mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = part.name; mesh.userData.solid = part.solid;
+      mesh.visible = !hiddenParts.has(part.name);          // a part only there to be drawn at each particle
       holder.add(mesh);
       faces += part.solid.faceCount;
     }
@@ -342,10 +378,11 @@ function build() {
     fill.position.set(centre.x - radius * 3, centre.y + radius, centre.z - radius * 2);
     const cam = sun.shadow.camera; cam.left = cam.bottom = -radius * 2; cam.right = cam.top = radius * 2;
     cam.near = radius * 0.1; cam.far = radius * 10; cam.updateProjectionMatrix();
-    if (!framed) { home(centre, radius); framed = true; }
+    if (!framed) { home(centre, radius * (shape.particles.length ? 1.6 : 1)); framed = true; }   // room for what flies
   }
   const ms = performance.now() - t0;
-  window.shapeStats = { faces, ms, parts: parts.length, size: box.isEmpty() ? null : box.getSize(new THREE.Vector3()).toArray(),
+  if (clock.moving && clock.playing && window.shapeStats && !window.shapeStats.error) { window.shapeStats.ms = ms; window.shapeStats.time = clock.t; status.textContent = status.textContent.replace(/built in [\d.]+ ms/, "built in " + ms.toFixed(1) + " ms"); return; }
+  window.shapeStats = { time: clock.t, moving: shape.moving(), particles: [...systems.keys()], faces, ms, parts: parts.length, size: box.isEmpty() ? null : box.getSize(new THREE.Vector3()).toArray(),
                         genus: cut ? cut.genus : null, volume: cut ? cut.volume : null, warnings: cut ? cut.notes.map((n) => n[1]) : [] };
   status.hidden = false;
   status.textContent = faces.toLocaleString() + (cut ? " triangles · genus " + cut.genus : " faces") +
@@ -373,10 +410,12 @@ params.forEach((p, i) => {
   const show = () => { out.textContent = (+values[p.name]).toFixed(digits); };
   input.addEventListener("input", () => { values[p.name] = Number(input.value); show(); request(); });
   show();
-  inputs.push([input, p, show]);
+  if (clock.keyed.has(p.name)) { input.disabled = true; wrap.classList.add("keyed"); }
+  inputs.push([input, p, show, out, digits]);
   controlsEl.appendChild(wrap);
 });
 }
+setupClock();
 sliders(data.params);
 
 // edit the model: parsed as you type; sliders follow the params, keeping values you've set
@@ -390,6 +429,7 @@ function useSource(text, fresh) {
   });
   for (const k of Object.keys(values)) delete values[k];
   params.forEach((p) => { values[p.name] = p.value; });
+  setupClock();
   sliders(params.map((p) => ({ ...p, default: p.value, home: p.default })));
   if (fresh) framed = false;
   request();
@@ -453,24 +493,459 @@ document.getElementById("obj").addEventListener("click", () => {
 });
 document.getElementById("reset").addEventListener("click", () => {
   inputs.forEach(([input, p, show]) => { const d = p.home !== undefined ? p.home : p.default; input.value = d; values[p.name] = d; show(); });
+  clock.t = 0; showTime();
   build(); home();
 });
 
 // keep the model in the part of the screen the panel doesn't cover
 function resize() {
   const w = stage.clientWidth, h = stage.clientHeight, r = panel.getBoundingClientRect();
+  if (!w || !h) return;
   renderer.setSize(w, h, false); camera.aspect = w / h;
   const across = r.width > w * 0.6;                            // across the bottom (phones), or down the left
   const dx = across ? 0 : Math.min(r.right, w * 0.5), dy = across ? Math.min(h - r.top, h * 0.5) : 0;
   camera.setViewOffset(w, h, -dx / 2, dy / 2, w, h);
   camera.updateProjectionMatrix();
   fitH = (w - dx) / w; fitV = (h - dy) / h;
+  if (!sized) { sized = true; home(); }
 }
 window.addEventListener("resize", resize);
-if (window.ResizeObserver) new ResizeObserver(resize).observe(panel);
+if (window.ResizeObserver) { const watch = new ResizeObserver(resize); watch.observe(panel); watch.observe(stage); }
+
+// ---- particles: the shape's `particles` blocks, stepped and drawn on the graphics card -----
+// CodeShapes.particleProgram writes each block as GLSL. Where a particle is and how fast it is
+// going live in two float textures; one draw of a square steps every particle at once. Blocks
+// whose motion is plain maths of age have no textures at all: the vertex shader places them.
+const systems = new Map(), hiddenParts = new Set(), sparks = new THREE.Group();
+scene.add(sparks);
+const quadScene = new THREE.Scene(), quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
+quad.frustumCulled = false; quadScene.add(quad);
+const QUAD_VS = "#version 300 es\nin vec3 position;\nvoid main() { gl_Position = vec4(position.xy, 0.0, 1.0); }\n";
+const OUT_CHUNK = THREE.ShaderChunk.colorspace_fragment ? "colorspace_fragment" : "encodings_fragment";
+const POINT_VS = `
+uniform float uPx;
+varying vec4 vTint;
+void main() {
+  csParticle(gl_VertexID);
+  vec4 mv = modelViewMatrix * vec4(cs_at.x, cs_at.z, -cs_at.y, 1.0);
+  float px = cs_size * uPx / max(-mv.z, 1e-6);
+  gl_Position = cs_show && cs_size > 0.0 ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);
+  gl_PointSize = max(px, 1.0);
+  vTint = vec4(cs_tint, cs_alpha * min(px, 1.0));
+}`;
+const POINT_FS = `
+uniform float uGlow;
+varying vec4 vTint;
+void main() {
+  float r = length(gl_PointCoord - 0.5) * 2.0;
+  if (r > 1.0) discard;
+  gl_FragColor = vec4(vTint.rgb, vTint.a * (uGlow > 0.5 ? 1.0 - r * r : smoothstep(1.0, 0.8, r)));
+  #include <tonemapping_fragment>
+  #include <${OUT_CHUNK}>
+}`;
+const INSTANCE_FN = `
+varying vec3 csTint;
+mat3 cs_turn; float cs_scale; vec3 cs_place;
+void csInstance() {
+  csParticle(gl_InstanceID);
+  cs_scale = cs_show ? cs_size : 0.0;
+  cs_place = vec3(cs_at.x, cs_at.z, -cs_at.y);
+  vec3 d = vec3(cs_going.x, cs_going.z, -cs_going.y);
+  float fast = length(d);
+  cs_turn = mat3(1.0);
+  if (fast > 1e-6) {
+    d /= fast;                               // the part's own up, along the way it is going
+    if (d.y < 0.999) { vec3 X = normalize(cross(abs(d.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), d)); cs_turn = mat3(X, d, cross(X, d)); }
+  }
+  csTint = cs_tint;
+}`;
+// ---- water: a `water` block's particles drawn as one surface ------------------------------
+// Each particle is drawn as a ball into a texture of how far away the nearest water is (with
+// the shape's own parts drawn into its depth first, so they hide what is behind them), and
+// again, added up, into one of how much water the eye looks through. The first is smoothed
+// (keeping edges where the depth jumps) until the balls run together, and a last pass over
+// the screen turns it into a surface: its slope from the depth, a mirror at grazing angles,
+// a highlight from the sun, and colour that deepens with thickness.
+const WATER_VS = `
+uniform float uPx;
+varying vec3 vEye;
+varying float vR;
+varying vec3 vTint;
+void main() {
+  csParticle(gl_VertexID);
+  vec4 mv = modelViewMatrix * vec4(cs_at.x, cs_at.z, -cs_at.y, 1.0);
+  vEye = mv.xyz; vR = 0.5 * cs_size; vTint = cs_tint;
+  gl_Position = cs_show && cs_size > 0.0 ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);
+  gl_PointSize = cs_size * uPx / max(-mv.z, 1e-6);
+}`;
+const WATER_BALL = `
+uniform mat4 uProj;
+varying vec3 vEye;
+varying float vR;
+varying vec3 vTint;
+void main() {
+  vec2 c = gl_PointCoord * 2.0 - 1.0;
+  float rr = dot(c, c);
+  if (rr > 1.0) discard;
+  float out_ = sqrt(1.0 - rr);
+  BODY
+}`;
+const WATER_DEPTH_FS = WATER_BALL.replace("BODY", `vec3 eye = vEye + vec3(c.x * vR, -c.y * vR, out_ * vR);
+  vec4 clip = uProj * vec4(eye, 1.0);
+  gl_FragDepth = clip.z / clip.w * 0.5 + 0.5;
+  gl_FragColor = vec4(-eye.z, vTint);`);
+const WATER_THICK_FS = WATER_BALL.replace("BODY", "gl_FragColor = vec4(2.0 * out_, 0.0, 0.0, 1.0);");
+const WATER_BLUR_FS = `#version 300 es
+precision highp float; precision highp sampler2D;
+uniform sampler2D tIn;
+uniform vec2 uDir, uTexel;
+uniform float uReach, uPxW;
+out vec4 oSmooth;
+void main() {
+  vec2 uv = gl_FragCoord.xy * uTexel;
+  vec4 mid = texture(tIn, uv);
+  if (mid.r <= 0.0) { oSmooth = vec4(0.0); return; }
+  float reach = clamp(uReach * uPxW / mid.r, 1.0, 32.0), total = 0.0;
+  vec4 sum = vec4(0.0);
+  for (int k = -16; k <= 16; k++) {
+    float t = float(k) / 16.0;
+    vec4 s = texture(tIn, uv + uDir * uTexel * (t * reach));
+    if (s.r <= 0.0) continue;
+    float jump = (s.r - mid.r) / uReach, w = exp(-3.0 * t * t - 0.12 * jump * jump);
+    sum += s * w; total += w;
+  }
+  oSmooth = sum / total;
+}`;
+const WATER_FINAL_VS = "varying vec2 vUv;\nvoid main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }";
+const WATER_FINAL_FS = `
+uniform sampler2D tSurf, tThick;
+uniform vec2 uTexel;
+uniform vec4 uLens;
+uniform mat4 uProj;
+uniform float uBack;
+uniform vec3 uSunView, uUpView, uSky, uHorizon, uGround;
+varying vec2 vUv;
+vec3 eyeAt(vec2 uv, float d) { vec2 ndc = uv * 2.0 - 1.0; return vec3((ndc.x + uLens.z) / uLens.x * d, (ndc.y + uLens.w) / uLens.y * d, -d); }
+void main() {
+  vec4 s = texture2D(tSurf, vUv);
+  float d = s.r;
+  if (d <= 0.0) discard;
+  vec3 p = eyeAt(vUv, d);
+  vec2 dx = vec2(uTexel.x, 0.0), dy = vec2(0.0, uTexel.y);
+  float l = texture2D(tSurf, vUv - dx).r, r = texture2D(tSurf, vUv + dx).r, b = texture2D(tSurf, vUv - dy).r, t = texture2D(tSurf, vUv + dy).r;
+  // the slope, from whichever neighbour on each side is nearer in depth (so an edge isn't smeared)
+  vec3 across = r > 0.0 && (l <= 0.0 || abs(r - d) < abs(d - l)) ? eyeAt(vUv + dx, r) - p : (l > 0.0 ? p - eyeAt(vUv - dx, l) : vec3(1.0, 0.0, 0.0));
+  vec3 upward = t > 0.0 && (b <= 0.0 || abs(t - d) < abs(d - b)) ? eyeAt(vUv + dy, t) - p : (b > 0.0 ? p - eyeAt(vUv - dy, b) : vec3(0.0, 1.0, 0.0));
+  vec3 n = normalize(cross(across, upward));
+  if (n.z < 0.0) n = -n;
+  vec3 V = normalize(-p), R = reflect(-V, n);
+  float mirror = 0.02 + 0.98 * pow(1.0 - max(dot(n, V), 0.0), 5.0), up = dot(R, uUpView), sun = max(dot(R, uSunView), 0.0);
+  vec3 sky = mix(uGround, mix(uHorizon, uSky, smoothstep(0.0, 0.9, up)), smoothstep(-0.3, 0.05, up));
+  float glint = pow(sun, 260.0) * 5.0 + pow(sun, 28.0) * 0.2;
+  float body = 1.0 - exp(-0.16 * texture2D(tThick, vUv).r);
+  vec3 inner = s.gba * mix(0.95, 0.45, body) * (0.65 + 0.35 * max(dot(n, uSunView), 0.0));
+  vec4 clip = uProj * vec4(eyeAt(vUv, d + uBack), 1.0);        // set back a little, so water lying against a wall doesn't show through it
+  gl_FragDepth = clip.z / clip.w * 0.5 + 0.5;
+  gl_FragColor = vec4(mix(inner, sky, mirror) + glint, clamp(mix(0.5 + 0.45 * body, 1.0, mirror) + glint, 0.0, 1.0));
+  #include <tonemapping_fragment>
+  #include <${OUT_CHUNK}>
+}`;
+const water = { depth: null, thick: null, a: null, b: null, solid: new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide }),
+  blur: new THREE.RawShaderMaterial({ vertexShader: QUAD_VS, fragmentShader: WATER_BLUR_FS, uniforms: { tIn: { value: null }, uDir: { value: new THREE.Vector2(1, 0) },
+    uTexel: { value: new THREE.Vector2() }, uReach: { value: 0.01 }, uPxW: { value: 1 } } }),
+  final: new THREE.ShaderMaterial({ vertexShader: WATER_FINAL_VS, fragmentShader: WATER_FINAL_FS, transparent: true, depthTest: true, depthWrite: true,
+    uniforms: { tSurf: { value: null }, tThick: { value: null }, uTexel: { value: new THREE.Vector2() }, uLens: { value: new THREE.Vector4() }, uProj: { value: camera.projectionMatrix }, uBack: { value: 0 },
+      uSunView: { value: new THREE.Vector3() }, uUpView: { value: new THREE.Vector3() },
+      uSky: { value: new THREE.Color(dark ? 0x25304a : 0x5f8fd8) }, uHorizon: { value: new THREE.Color(dark ? 0x1a2420 : 0xcfe0f2) }, uGround: { value: new THREE.Color(dark ? 0x0c100e : 0x6f6a60) } } }),
+  scene: new THREE.Scene() };
+water.screen = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), water.final);
+water.screen.frustumCulled = false; water.scene.add(water.screen);
+function drawWater() {
+  const wet = [...systems.values()].filter((sys) => sys.waterScene);
+  if (!wet.length) return;
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2()), k = Math.min(1, 720 / size.y);
+  const w = Math.max(2, Math.round(size.x * k)), h = Math.max(2, Math.round(size.y * k)), px = 1 / (2 * Math.tan(camera.fov * Math.PI / 360));
+  if (!water.depth || water.depth.width !== w || water.depth.height !== h) {
+    for (const t of [water.depth, water.thick, water.a, water.b]) if (t) t.dispose();
+    const make = (tw, th, type, filter, depthBuffer) => new THREE.WebGLRenderTarget(tw, th, { type, format: THREE.RGBAFormat, minFilter: filter, magFilter: filter, depthBuffer, stencilBuffer: false });
+    water.depth = make(w, h, THREE.FloatType, THREE.NearestFilter, true);
+    water.depth.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);     // a fine depth: water lies millimetres from the walls
+    water.a = make(w, h, THREE.FloatType, THREE.NearestFilter, false); water.b = make(w, h, THREE.FloatType, THREE.NearestFilter, false);   // never blended across an edge: that would invent depths
+    water.thick = make(Math.max(1, w >> 1), Math.max(1, h >> 1), THREE.HalfFloatType, THREE.LinearFilter, false);
+  }
+  const f = water.final.uniforms, m = camera.projectionMatrix.elements, bu = water.blur.uniforms;
+  f.uLens.value.set(m[0], m[5], m[8], m[9]);
+  f.uSunView.value.copy(sun.position).normalize().transformDirection(camera.matrixWorldInverse);
+  f.uUpView.value.set(0, 1, 0).transformDirection(camera.matrixWorldInverse);
+  f.uTexel.value.set(1 / w, 1 / h); bu.uTexel.value.set(1 / w, 1 / h); bu.uPxW.value = h * px;
+  renderer.autoClear = false;
+  for (const sys of wet) {
+    // how far away the nearest water is. Everything solid goes into this picture's depth first,
+    // so water behind a wall never gets into it: smoothing can't then bring hidden water forward
+    emptied(water.depth);
+    const background = scene.background, shadows = renderer.shadowMap.autoUpdate;
+    scene.background = null; scene.overrideMaterial = water.solid; sparks.visible = ground.visible = false; renderer.shadowMap.autoUpdate = false;
+    renderer.render(scene, camera);                                        // the parts only: the ground is just a shadow, and hides nothing
+    scene.background = background; scene.overrideMaterial = null; sparks.visible = ground.visible = true; renderer.shadowMap.autoUpdate = shadows;
+    sys.u.uPx.value = h * px; sys.object.material = sys.depthMat; renderer.render(sys.waterScene, camera);
+    emptied(water.thick);                                                  // how much water the eye looks through
+    sys.u.uPx.value = (h >> 1) * px; sys.object.material = sys.thickMat; renderer.render(sys.waterScene, camera);
+    bu.uReach.value = 2.2 * sys.program.sizeHint;
+    let from = water.depth;
+    for (let round = 0; round < 2; round++) {                              // smoothed, across then up, twice
+      bu.tIn.value = from.texture; bu.uDir.value.set(1, 0); pass(water.blur, water.a);
+      bu.tIn.value = water.a.texture; bu.uDir.value.set(0, 1); pass(water.blur, water.b);
+      from = water.b;
+    }
+    f.tSurf.value = water.b.texture; f.tThick.value = water.thick.texture; f.uBack.value = 0.4 * sys.program.sizeHint;
+    renderer.setRenderTarget(null); renderer.render(water.scene, quadCam);
+  }
+  renderer.autoClear = true;
+}
+function stateTarget(w, h) {
+  const opts = { type: THREE.FloatType, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false, stencilBuffer: false };
+  const t = THREE.WebGLMultipleRenderTargets ? new THREE.WebGLMultipleRenderTargets(w, h, 2, opts) : new THREE.WebGLRenderTarget(w, h, Object.assign({ count: 2 }, opts));
+  t.maps = Array.isArray(t.texture) ? t.texture : t.textures;
+  return t;
+}
+function cellTarget(w, h, type) {
+  return new THREE.WebGLRenderTarget(w, h, { type, format: THREE.RGBAFormat, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter, depthBuffer: false, stencilBuffer: false });
+}
+function dropSystem(sys) {
+  sparks.remove(sys.object);
+  sys.object.geometry.dispose(); sys.object.material.dispose();
+  for (const m of [sys.depthMat, sys.thickMat]) if (m) m.dispose();
+  for (const t of [sys.a, sys.b, sys.mid, sys.probeTarget, sys.tally, sys.want, sys.heldA, sys.heldB, sys.give]) if (t) t.dispose();
+  for (const t of [sys.emitP, sys.emitN, sys.gridTex, sys.wallTex]) if (t) t.dispose();
+  for (const m of [sys.stepMat, sys.kickMat, sys.moveMat, sys.pileMat, sys.pressMat, sys.giveMat]) if (m) m.dispose();
+  if (sys.splat) { sys.splat.geometry.dispose(); sys.splat.material.dispose(); }
+}
+function syncParticles(parts) {
+  hiddenParts.clear();
+  if (!shape.particles.length) { for (const sys of systems.values()) dropSystem(sys); systems.clear(); return; }
+  if (!renderer.capabilities.isWebGL2) throw new Error("particles need WebGL 2, which this browser doesn't have");
+  const names = shape.particles.map((b) => b[0]), by = new Map(parts.map((p) => [p.name, p.solid]));
+  for (const [name, sys] of systems) if (!names.includes(name)) { dropSystem(sys); systems.delete(name); }
+  for (const name of names) {
+    const pr = CodeShapes.particleProgram(shape, name, fixed());
+    const made = [pr.step, pr.draw, pr.count, pr.glow, pr.shape, pr.water, pr.fluid ? pr.fluid.kick + pr.fluid.move + pr.fluid.pile : ""].join("\n"), set = JSON.stringify(pr.fixed);
+    let sys = systems.get(name);
+    if (!sys || sys.made !== made) {
+      if (sys) dropSystem(sys);
+      const u = { uWhen: { value: 0 }, uStart: { value: pr.start }, uLap: { value: 0 }, tEmitP: { value: null }, tEmitN: { value: null }, uEmitCount: { value: pr.emitCount },
+        tPos: { value: null }, tVel: { value: null }, uRow: { value: pr.row }, uDt: { value: pr.dt }, uReset: { value: 0 }, tGrid: { value: null },
+        uGridLow: { value: new THREE.Vector3() }, uGridCell: { value: new THREE.Vector3(1, 1, 1) }, uGridReach: { value: 1 }, uAhead: { value: 0 }, uPx: { value: 1 }, uGlow: { value: pr.glow ? 1 : 0 }, uProbeRow: { value: pr.row },
+        uBoxLow: { value: new THREE.Vector3() }, tWall: { value: null }, tTally: { value: null }, tWant: { value: null }, tHeld: { value: null }, tGive: { value: null } };
+      for (const n of pr.uniforms) u["s_" + n] = { value: 0 };
+      sys = { name, made, u, done: 0, fresh: true };
+      if (!pr.pure) {
+        sys.a = stateTarget(pr.row, pr.row); sys.b = stateTarget(pr.row, pr.row);
+        sys.stepMat = new THREE.RawShaderMaterial({ vertexShader: QUAD_VS, fragmentShader: pr.fluid ? pr.fluid.kick : pr.step, uniforms: u });
+      }
+      if (pr.fluid) {                        // a liquid: the particles are shared out over a box of cells between two half steps
+        const f = pr.fluid, pass = (code) => new THREE.RawShaderMaterial({ vertexShader: QUAD_VS, fragmentShader: code, uniforms: u });
+        sys.mid = stateTarget(pr.row, pr.row);
+        // sums are added up by blending, which every device can do into half floats; full floats need an extension
+        sys.tally = cellTarget(f.atlas[0], f.atlas[1], renderer.extensions.has("EXT_float_blend") ? THREE.FloatType : THREE.HalfFloatType);
+        for (const k of ["want", "heldA", "heldB", "give"]) sys[k] = cellTarget(f.atlas[0], f.atlas[1], THREE.FloatType);
+        sys.kickMat = sys.stepMat; sys.moveMat = pass(f.move); sys.pileMat = pass(f.pile); sys.pressMat = pass(f.press); sys.giveMat = pass(f.give);
+        const eight = new THREE.BufferGeometry();
+        eight.setAttribute("position", new THREE.BufferAttribute(new Uint8Array(8 * Math.max(pr.count, 1)), 1));
+        eight.setDrawRange(0, 8 * pr.count);
+        sys.splat = new THREE.Points(eight, new THREE.RawShaderMaterial({ vertexShader: f.splatVertex, fragmentShader: f.splatFragment, uniforms: u, transparent: true,
+          depthTest: false, depthWrite: false, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+          blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor }));
+        sys.splat.frustumCulled = false;
+        sys.splatScene = new THREE.Scene(); sys.splatScene.add(sys.splat);
+        u.uBoxLow.value.fromArray(f.low);
+      }
+      if (pr.shape) {
+        const mat = new THREE.MeshStandardMaterial({ color: lin(data.colors[pr.shape] || data.color), roughness: data.roughness, metalness: data.metalness, side: THREE.DoubleSide });
+        mat.onBeforeCompile = (shader) => {
+          Object.assign(shader.uniforms, u);
+          shader.vertexShader = shader.vertexShader.replace("#include <common>", "#include <common>\n" + pr.draw + INSTANCE_FN)
+            .replace("#include <beginnormal_vertex>", "#include <beginnormal_vertex>\ncsInstance();\nobjectNormal = cs_turn * objectNormal;")
+            .replace("#include <begin_vertex>", "#include <begin_vertex>\ntransformed = cs_turn * (transformed * cs_scale) + cs_place;");
+          shader.fragmentShader = shader.fragmentShader.replace("#include <common>", "#include <common>\nvarying vec3 csTint;")
+            .replace("#include <color_fragment>", "#include <color_fragment>\ndiffuseColor.rgb *= csTint;");
+        };
+        mat.customProgramCacheKey = () => made;
+        sys.object = new THREE.InstancedMesh(new THREE.BufferGeometry(), mat, Math.max(pr.count, 1));
+        const same = new THREE.Matrix4();
+        for (let k = 0; k < Math.max(pr.count, 1); k++) sys.object.setMatrixAt(k, same);
+        sys.object.count = pr.count; sys.object.receiveShadow = true;
+      } else {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(3 * Math.max(pr.count, 1)), 3));
+        g.setDrawRange(0, pr.count);
+        if (pr.water) {                      // drawn as one surface, after everything else: see drawWater
+          u.uProj = { value: camera.projectionMatrix };
+          sys.depthMat = new THREE.ShaderMaterial({ uniforms: u, vertexShader: pr.draw + WATER_VS, fragmentShader: WATER_DEPTH_FS, blending: THREE.NoBlending });
+          sys.thickMat = new THREE.ShaderMaterial({ uniforms: u, vertexShader: pr.draw + WATER_VS, fragmentShader: WATER_THICK_FS, transparent: true, depthTest: false, depthWrite: false,
+            blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor });
+          sys.object = new THREE.Points(g, sys.depthMat);
+          sys.waterScene = new THREE.Scene(); sys.waterScene.add(sys.object);
+        } else sys.object = new THREE.Points(g, new THREE.ShaderMaterial({ uniforms: u, vertexShader: pr.draw + POINT_VS, fragmentShader: POINT_FS,
+          transparent: true, depthWrite: !pr.glow, blending: pr.glow ? THREE.AdditiveBlending : THREE.NormalBlending }));
+      }
+      sys.object.frustumCulled = false; sys.object.name = "particles " + name;
+      if (!sys.waterScene) sparks.add(sys.object);
+      systems.set(name, sys);
+    }
+    if (sys.set !== set) { sys.set = set; sys.fresh = true; }          // a slider moved: run them in again
+    sys.program = pr;
+    sys.u.uStart.value = pr.start; sys.u.uDt.value = pr.dt;
+    // where they are born, and what they bounce off: laid out again only when that part changed
+    const from = pr.source.map((n) => by.get(n));
+    if (!sys.from || from.length !== sys.from.length || from.some((f, k) => f !== sys.from[k]) || sys.emitCount !== pr.emitCount) {
+      const table = CodeShapes.emitTable(pr, parts);
+      for (const t of [sys.emitP, sys.emitN]) if (t) t.dispose();
+      const tex = (d) => { const t = new THREE.DataTexture(d, table.width, table.height, THREE.RGBAFormat, THREE.FloatType); t.minFilter = t.magFilter = THREE.NearestFilter; t.needsUpdate = true; return t; };
+      sys.emitP = tex(table.points); sys.emitN = tex(table.normals);
+      sys.u.tEmitP.value = sys.emitP; sys.u.tEmitN.value = sys.emitN; sys.u.uEmitCount.value = pr.emitCount;
+      if (sys.from && !pr.sourceMoves) sys.fresh = true;
+      sys.from = from; sys.emitCount = pr.emitCount;
+    }
+    if (pr.collide && sys.wall !== by.get(pr.collide)) {
+      const grid = CodeShapes.distanceGrid(by.get(pr.collide));
+      sys.gridData = grid;
+      if (sys.gridTex) sys.gridTex.dispose();
+      sys.gridTex = new THREE.Data3DTexture(grid.data, grid.across, grid.across, grid.across);
+      sys.gridTex.format = THREE.RGBAFormat; sys.gridTex.type = THREE.FloatType; sys.gridTex.minFilter = sys.gridTex.magFilter = THREE.NearestFilter;
+      sys.gridTex.unpackAlignment = 1; sys.gridTex.needsUpdate = true;
+      sys.u.tGrid.value = sys.gridTex; sys.u.uGridLow.value.fromArray(grid.low); sys.u.uGridCell.value.fromArray(grid.cell);
+      sys.u.uGridReach.value = Math.min(grid.cell[0], grid.cell[1], grid.cell[2]) / 3;
+      if (sys.wall && !pr.collideMoves) sys.fresh = true;
+      sys.wall = by.get(pr.collide);
+    }
+    if (pr.fluid && (!sys.wallTex || sys.wallOf !== sys.wall || sys.wallFloor !== pr.floor)) {       // the cells that are inside something solid
+      if (sys.wallTex) sys.wallTex.dispose();
+      sys.wallTex = new THREE.DataTexture(CodeShapes.fluidWalls(pr, pr.collide ? sys.gridData : null), pr.fluid.atlas[0], pr.fluid.atlas[1], THREE.RedFormat, THREE.FloatType);
+      sys.wallTex.minFilter = sys.wallTex.magFilter = THREE.NearestFilter; sys.wallTex.needsUpdate = true;
+      sys.u.tWall.value = sys.wallTex; sys.wallOf = sys.wall; sys.wallFloor = pr.floor;
+    }
+    if (pr.shape) {
+      hiddenParts.add(pr.shape);
+      if (sys.drawn !== by.get(pr.shape)) { sys.object.geometry.dispose(); sys.object.geometry = geometry(by.get(pr.shape)); sys.drawn = by.get(pr.shape); }
+    }
+  }
+}
+function setClockUniforms(sys, when) {
+  const c = CodeShapes.particleClock(shape, sys.program, when);
+  sys.u.uWhen.value = c.when; sys.u.uLap.value = c.lap;
+  for (const n of sys.program.uniforms) sys.u["s_" + n].value = c.s[n];
+}
+function pass(material, into) { quad.material = material; renderer.setRenderTarget(into); renderer.render(quadScene, quadCam); }
+const wasColor = new THREE.Color();
+function emptied(target) {                   // to all zeros, whatever the page's own clear colour is
+  const alpha = renderer.getClearAlpha();
+  renderer.getClearColor(wasColor);
+  renderer.setRenderTarget(target); renderer.setClearColor(0x000000, 0); renderer.clear(); renderer.setClearColor(wasColor, alpha);
+}
+function stepSystem(sys, reset) {
+  const pr = sys.program, u = sys.u;
+  if (!reset) setClockUniforms(sys, pr.start + (sys.done + 1) * pr.dt);
+  u.uReset.value = reset ? 1 : 0;
+  u.tPos.value = sys.a.maps[0]; u.tVel.value = sys.a.maps[1];
+  if (pr.fluid && !reset) {
+    pass(sys.kickMat, sys.mid);                                            // push every particle
+    u.tPos.value = sys.mid.maps[0]; u.tVel.value = sys.mid.maps[1];
+    emptied(sys.tally);                                                    // share them out over the box, adding up
+    renderer.autoClear = false; renderer.render(sys.splatScene, quadCam); renderer.autoClear = true;
+    u.tTally.value = sys.tally.texture;
+    pass(sys.pileMat, sys.want);                                           // how fast each cell is piling up
+    u.tWant.value = sys.want.texture;
+    for (let k = 0; k < pr.fluid.rounds; k++) {                            // the pressure that cancels it
+      u.tHeld.value = sys.heldA.texture;
+      pass(sys.pressMat, sys.heldB);
+      const h = sys.heldA; sys.heldA = sys.heldB; sys.heldB = h;
+    }
+    u.tHeld.value = sys.heldA.texture;
+    pass(sys.giveMat, sys.give);                                           // the flow gives way
+    u.tGive.value = sys.give.texture;
+    pass(sys.moveMat, sys.b);                                              // and every particle takes that on and moves
+  } else {
+    pass(sys.stepMat, sys.b);
+    if (pr.fluid) for (const t of [sys.heldA, sys.heldB]) emptied(t);
+  }
+  renderer.setRenderTarget(null);
+  const was = sys.a; sys.a = sys.b; sys.b = was;
+  u.tPos.value = sys.a.maps[0]; u.tVel.value = sys.a.maps[1];
+  if (!reset) sys.done++;
+}
+const MOST_STEPS = 1500, MOST_FLUID_STEPS = 48;      // in one frame; a long run-in is spread over a few
+function runParticles() {
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+  for (const sys of systems.values()) {
+    const pr = sys.program;
+    sys.u.uPx.value = size.y / (2 * Math.tan(camera.fov * Math.PI / 360));
+    if (pr.pure) { setClockUniforms(sys, pr.length ? shape.clock(at()).time : clock.t); continue; }
+    if (sys.fresh) { stepSystem(sys, true); sys.done = 0; sys.fresh = false; }
+    const now = pr.start + sys.done * pr.dt;
+    let want = pr.length ? shape.clock(at()).time : clock.t;
+    if (pr.loop) want += pr.loop * Math.max(0, Math.ceil((now - pr.dt - want) / pr.loop));   // round the loop, never back
+    else if (want < now - pr.dt) { stepSystem(sys, true); sys.done = 0; }
+    const goal = Math.floor((want - pr.start) * pr.rate + 1e-6);
+    for (let k = 0; k < (pr.fluid ? MOST_FLUID_STEPS : MOST_STEPS) && sys.done < goal; k++) stepSystem(sys, false);
+    if (sys.done === 0) setClockUniforms(sys, pr.start);
+    const ahead = want - (pr.start + sys.done * pr.dt);
+    sys.u.uAhead.value = ahead > 0 && ahead < 2 * pr.dt ? ahead : 0;       // drawn a little on from the last step, so motion is smooth
+    sys.behind = goal - sys.done;
+  }
+}
+// for checking against the reference: every particle as drawn, read back from the graphics card
+window.particleProbe = function (name) {
+  const sys = systems.get(name || [...systems.keys()][0]);
+  if (!sys) return null;
+  const pr = sys.program, gl = renderer.getContext(), n = pr.row * pr.row;
+  if (!sys.probeTarget) { sys.probeTarget = stateTarget(pr.row, pr.row); sys.probeMat = new THREE.RawShaderMaterial({ vertexShader: QUAD_VS, fragmentShader: pr.probe, uniforms: sys.u }); }
+  const a = new Float32Array(4 * n), b = new Float32Array(4 * n), was = sys.u.uAhead.value;
+  sys.u.uAhead.value = 0;
+  quad.material = sys.probeMat;
+  renderer.setRenderTarget(sys.probeTarget); renderer.render(quadScene, quadCam);
+  gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.readPixels(0, 0, pr.row, pr.row, gl.RGBA, gl.FLOAT, a);
+  gl.readBuffer(gl.COLOR_ATTACHMENT1); gl.readPixels(0, 0, pr.row, pr.row, gl.RGBA, gl.FLOAT, b);
+  gl.readBuffer(gl.COLOR_ATTACHMENT0);
+  renderer.setRenderTarget(null);
+  sys.u.uAhead.value = was;
+  return { name: sys.name, count: pr.count, pure: pr.pure, done: sys.done, behind: sys.behind || 0, when: sys.u.uWhen.value, where: Array.from(a.subarray(0, 4 * pr.count)), look: Array.from(b.subarray(0, 4 * pr.count)) };
+};
+
+// for checking a liquid: one of its cell textures ("tally", "want", "heldA", "give"), read back
+window.particleCells = function (which, name) {
+  const sys = systems.get(name || [...systems.keys()][0]);
+  if (!sys || !sys[which]) return null;
+  const t = sys[which], gl = renderer.getContext(), out = new Float32Array(4 * t.width * t.height);
+  renderer.setRenderTarget(t); gl.readPixels(0, 0, t.width, t.height, gl.RGBA, gl.FLOAT, out); renderer.setRenderTarget(null);
+  return { width: t.width, height: t.height, data: Array.from(out) };
+};
+
+function frame(now) {
+  const dt = Math.min(Math.max((now - clock.last) / 1000, 0), 0.1);
+  clock.last = now;
+  if (clock.shown && clock.playing) {
+    clock.t += dt;
+    if (clock.length && clock.mode === "loop") clock.t %= clock.length;
+    else if (clock.length && clock.t >= clock.length) { clock.t = clock.length; setPlaying(false); }
+    showTime();
+    if (clock.moving) build();
+  }
+  if (clock.keyed.size) {                    // a keyed slider shows where the animation has it
+    let scope = null;
+    try { scope = shape.values(at()); } catch (e) { scope = null; }
+    if (scope) for (const [input, p, , out, digits] of inputs) if (clock.keyed.has(p.name)) { input.value = scope[p.name]; out.textContent = (+scope[p.name]).toFixed(digits); }
+  }
+  try { runParticles(); } catch (e) { showError(e.message); }
+  controls.update(); renderer.render(scene, camera);
+  drawWater();
+}
+// for checking: put the clock at a time, paused, and draw
+window.shapeTime = function (t) { setPlaying(false); clock.t = t; showTime(); if (clock.moving) build(); frame(performance.now()); return clock.t; };
 resize();
 build();
-renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+clock.last = performance.now();
+renderer.setAnimationLoop(frame);
 })();
 </script>
 """

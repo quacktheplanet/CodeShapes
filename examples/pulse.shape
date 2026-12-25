@@ -1,0 +1,19 @@
+# Pulse: a ribbed vessel that breathes; one slider is moved by keys, the rest by `loop`
+param height 0.22 0.1 0.4      # Height
+param ribs   7    3 12         # Ribs
+param swell  0.3  0 0.6        # How far the ribs breathe
+def r(u, v) = (0.035 + 0.03 * sin(v * pi) ** 0.7) * (1 + swell * 0.25 * (0.5 + 0.5 * cos(u * tau * ribs)) * sin(v * pi) * (0.6 + 0.4 * sin(loop * tau - v * 6)))
+def skin(u, v) = (r(u, v) * cos(u * tau + 0.4 * v * sin(loop * tau)), r(u, v) * sin(u * tau + 0.4 * v * sin(loop * tau)), height * v)
+part vessel
+  surface skin around 96 along 48
+  color 0.75, 0.42, 0.3
+  roughness 0.5
+part foot
+  circle 0.045
+  extrude 0.008
+  translate z -0.008
+  color 0.2, 0.2, 0.22
+animate
+  length 4
+  loop
+  key height 0: 0.22, 2: 0.26 smooth, 4: 0.22 smooth

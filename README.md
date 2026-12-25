@@ -97,7 +97,7 @@ codeshapes check examples/pot.shape                # measure it and report probl
 ![Ten example models: a knob, a pot, a twisted column, a stone on a plinth, a draped cloth, a gear, a vase, a flanged fitting, an electronics housing and a dish](docs/images/examples.jpg)
 
 The ten models above are in [`examples/`](examples/), with one more, `glazed.shape`, shown further
-down. Each is 15 to 40 lines.
+down, and five that move (the last five rows). Each is 15 to 40 lines.
 
 | file | what it shows |
 |---|---|
@@ -112,6 +112,11 @@ down. Each is 15 to 40 lines.
 | `pebble.shape` | an outline shaped by `noise` |
 | `stone.shape` | `displace` by noise, fading by `distance` to another part, then `relax … keep size` |
 | `cloth.shape` | `drape`: a sheet laid over a ball |
+| `pulse.shape` | time: a vessel that breathes on `loop`, with one slider moved by `key`s |
+| `meadow.shape` | `scatter`: grass spread over a hill, swaying; the hill is built once |
+| `fountain.shape` | `particles` as a liquid: water that pools in a bowl, fills it, and is drawn as a surface |
+| `sparkler.shape` | particles that are plain maths of their age: no stepping, a perfect loop |
+| `confetti.shape` | a `burst`, with a small part drawn at every particle |
 
 `python tools/build_playground.py` puts them all on one page.
 
@@ -125,6 +130,38 @@ finish
 ```
 
 ![Five models with every edge bevelled: an L-shaped block, a wedge with sloping sides, the housing, the knob and the flanged fitting](docs/images/bevels.jpg)
+
+## Shapes that move
+
+`time`, `frame` and `loop` can go anywhere a number goes, an `animate` block sets the length
+and moves sliders by keys, `scatter` spreads copies of a part over others, and a `particles`
+block gives a shape sparks, water or confetti:
+
+```
+part tip
+  circle 0.004
+  extrude 0.03
+particles sparks
+  count 6000
+  from tip                                  # born on this part's surface
+  life 0.35 + 0.5 * rand
+  velocity 0.35 * nx, 0.35 * ny, 0.2 * rand(1)
+  force 0, 0, -0.6
+  size 0.004 * (1 - age / life)
+  glow
+animate
+  length 3
+  loop
+```
+
+- Every frame has the same vertices and faces, and only the parts that use the clock are
+  rebuilt. `codeshapes build pulse.shape -o pulse.glb --frames` writes the whole animation as
+  one file that plays in Blender, three.js, Unreal or Godot.
+- The live page runs particles on the graphics card, from a shader written out of the block's
+  own lines. Python has the same particles as numpy arrays, and writes them as PLY point clouds.
+- A looping animation closes exactly: particle lives are trimmed to fit the loop.
+
+[The language](docs/language.md#time-shapes-that-move) has the details.
 
 ## Export for games and the web
 
@@ -220,7 +257,10 @@ What it does not do yet:
   place, or roughness and metal; export a `.glb` to see those.
 - **Baking occlusion takes a while**: 9 to 15 seconds for a 256-texel map of the examples,
   on a two-core machine.
-- **No animation.** A shape depends on its sliders, not on time.
+- **Motion is new.** Time, scatter and particles are covered by tests in both builds, but a
+  moving shape is rebuilt on the processor each frame, a moving `.glb` has no UVs, particles
+  are drawn only by the live page (they export as point clouds), and Blender doesn't have any
+  of it yet.
 
 The [roadmap](docs/roadmap.md) has the full list and the plan.
 

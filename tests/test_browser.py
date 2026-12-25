@@ -637,6 +637,84 @@ part ring
 """, [{}]),
 }
 
+# time: `time`, `frame` and `loop` in the maths, a looping animate block with keys on a slider,
+# a let worked out from the clock, and a part that never moves next to ones that do
+SOURCES["time, loop, frame and keyed sliders"] = ("""
+param height 0.3 0.1 0.8
+param wave 0.25 0 0.5
+let lift = 0.01 * sin(loop * tau)
+def r(u, v) = 0.05 * (1 + wave * sin(v * tau * 2 - loop * tau) * (0.5 + 0.5 * cos(u * tau * 5)))
+def skin(u, v) = (r(u, v) * cos(u * tau), r(u, v) * sin(u * tau), height * v)
+part body
+  surface skin around 24 along 16
+part base
+  circle 0.08
+  extrude 0.01
+  translate z -0.01
+part knob
+  circle 0.01
+  extrude 0.02
+  translate z height + lift
+  rotate z frame * 3
+animate
+  length 4
+  fps 30
+  loop
+  key height 0: 0.3, 2: 0.5 smooth, 3: 0.4 out, 4: 0.3 in
+  key wave 0: 0.25, 1: 0.1 hold, 4: 0.25
+""", [{}, {"time": 1.25}, {"time": 2.5, "wave": 0.4}, {"frame": 100}, {"time": 9.75}, {"time": -0.5}])
+SOURCES["time that plays once, and time with no animate block"] = ("""
+param size 0.05 0.01 0.1
+part a
+  rect size * (1 + loop), size
+  extrude 0.01 + 0.002 * time
+animate
+  length 2
+  once
+  key size 0.5: 0.05, 1.5: 0.08
+""", [{}, {"time": 1}, {"time": 5}, {"time": -3}])
+SOURCES["time running on"] = ("""
+part a
+  rect 0.05 + 0.01 * sin(time), 0.05 + 0.02 * loop
+  extrude 0.01 + frame * 0.0001
+""", [{}, {"time": 7.3}, {"frame": 36}])
+
+# scatter: copies of a part spread over others, by area, from the language's own hash
+SOURCES["scatter: studs over a ball, thinned, masked, scaled, turned and sunk"] = ("""
+param count 300 0 2000
+param seed 3 0 50
+param gap 0.006 0 0.02
+def ball(u, v) = (0.05 * sin(v * pi) * cos(u * tau), 0.05 * sin(v * pi) * sin(u * tau), 0.05 - 0.05 * cos(v * pi))
+part body
+  surface ball around 24 along 12
+part studs
+  profile
+    move 0, 0
+    line 0.002, 0
+    line 0.0005, 0.006
+    line 0, 0.006
+  revolve segments 6
+  scatter count on body seed seed apart gap where z > 0.02 scale 0.6 + 0.8 * rand spin 360 * rand sink 0.0005
+""", [{}, {"count": 500, "seed": 11}, {"gap": 0, "count": 40}, {"count": 0}])
+SOURCES["scatter: upright posts over two parts, moving with time"] = ("""
+param n 60 0 400
+part floor
+  rect 0.2, 0.1
+  extrude 0.01
+part ramp
+  profile
+    move 0, 0
+    line 0.1, 0
+    line 0.1, 0.05
+    close
+  extrude 0.1 axis y
+  translate 0.1, -0.05, 0
+part posts
+  rect 0.004, 0.002
+  extrude 0.01 + 0.004 * sin(loop * tau)
+  scatter n on floor, ramp align up spin i * 10 + frame scale 1 + 0.5 * nz where 0.5 + 0.5 * sin(x * 40 + time)
+""", [{}, {"n": 200}, {"time": 0.4}])
+
 ERRORS = {
     "a gear with no tooth size": "part a\n  gear 18\n  extrude 0.1",
     "rect under an empty profile": "part a\n  profile\n  rect 0.1, 0.1\n  extrude 0.1",
@@ -671,6 +749,14 @@ ERRORS = {
     "v3 a round that doesn't fit": "part a\n  profile\n    move 0, 0\n    line 1, 0  round 0.8\n    line 1, 1  round 0.8\n    line 0, 1\n    close\n  extrude 1",
     "v3 a round on an open end": "part a\n  profile\n    move 0, 0  round 0.1\n    line 1, 0\n    line 1, 1\n  revolve",
     "v3 an end round too big": "part a\n  profile\n    move 0, 0\n    line 1, 0\n    line 1, 1\n    line 0, 1\n    close\n  extrude 0.1 round 0.2",
+    "a key for something that isn't a slider": "part a\n  circle 1\n  extrude 1\nanimate\n  key nope 0: 1\n",
+    "a slider called time": "param time 1\npart a\n  circle 1\n  extrude 1\n",
+    "a word that doesn't belong under animate": "param h 1\npart a\n  circle h\n  extrude 1\nanimate\n  wobble 3\n",
+    "a key without a colon": "param h 1\npart a\n  circle h\n  extrude 1\nanimate\n  key h 0 1\n",
+    "two animate blocks": "part a\n  circle 1\n  extrude 1\nanimate\n  length 2\nanimate\n  length 3\n",
+    "scatter on a part that isn't there": "part a\n  circle 1\n  extrude 1\n  scatter 5 on b\n",
+    "scatter with nothing to scatter on": "part b\n  circle 1\n  extrude 1\npart a\n  circle 1\n  extrude 1\n  scatter 5\n",
+    "scatter with a strange align": "part b\n  circle 1\n  extrude 1\npart a\n  circle 1\n  extrude 1\n  scatter 5 on b align sideways\n",
 }
 
 _checks = 0

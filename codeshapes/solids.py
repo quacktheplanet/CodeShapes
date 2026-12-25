@@ -2124,6 +2124,102 @@ def place(solid, positions):
     return join([transform(solid, move=p) for p in positions])
 
 
+def scatter_points(targets, count, seed=0):
+    """`count` points spread over the surfaces of `targets` (solids), evenly by area: (points,
+    normals), each (count, 3). Which triangle and where on it come from the language's integer
+    hash of (the point's number, the seed), so every build of the language puts them in the
+    same places, and a point keeps its place when `count` goes up."""
+    from .expr import _hash01
+    count = int(count)
+    tris = [triangles_of(t) for t in targets if t is not None and not t.empty]
+    tri = np.concatenate(tris) if tris else np.zeros((0, 3, 3))
+    e1, e2 = tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]
+    cx = e1[:, 1] * e2[:, 2] - e1[:, 2] * e2[:, 1]
+    cy = e1[:, 2] * e2[:, 0] - e1[:, 0] * e2[:, 2]
+    cz = e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]
+    twice = np.sqrt(cx * cx + cy * cy + cz * cz)
+    reach = np.cumsum(twice)
+    if not len(reach) or not reach[-1] > 0:
+        raise ExprError("there is no surface to scatter on")
+    i = np.arange(count, dtype=np.int64)
+    key = np.full(count, int(seed), np.int64)
+    pick = np.minimum(np.searchsorted(reach, _hash01(i, key, key * 0 + 1) * reach[-1], side="right"), len(reach) - 1)
+    a, b = _hash01(i, key, key * 0 + 2), _hash01(i, key, key * 0 + 3)
+    over = a + b > 1.0
+    a, b = np.where(over, 1.0 - a, a), np.where(over, 1.0 - b, b)
+    points = tri[pick, 0] + a[:, None] * e1[pick] + b[:, None] * e2[pick]
+    flat = twice[pick] > 0
+    size = np.where(flat, twice[pick], 1.0)
+    normals = np.stack([np.where(flat, cx[pick] / size, 0.0), np.where(flat, cy[pick] / size, 0.0),
+                        np.where(flat, cz[pick] / size, 1.0)], axis=1)
+    return points, normals
+
+
+def thinned(points, apart):
+    """Which points stay when none may be closer than `apart` to one before it that stayed."""
+    keep = np.ones(len(points), bool)
+    if not apart > 0:
+        return keep
+    cells, limit = {}, apart * apart
+    for k, p in enumerate(points):
+        cell = (math.floor(p[0] / apart), math.floor(p[1] / apart), math.floor(p[2] / apart))
+        near = False
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for dz in (-1, 0, 1):
+                    for q in cells.get((cell[0] + dx, cell[1] + dy, cell[2] + dz), ()):
+                        ex, ey, ez = p[0] - q[0], p[1] - q[1], p[2] - q[2]
+                        if ex * ex + ey * ey + ez * ez < limit:
+                            near = True
+        if near:
+            keep[k] = False
+        else:
+            cells.setdefault(cell, []).append((float(p[0]), float(p[1]), float(p[2])))
+    return keep
+
+
+def frames_on(normals, upright=False):
+    """For each normal, the two directions across the surface that go with it (x across, y
+    across), so a copy's own z can stand along the normal. A copy on level ground keeps its
+    own x and y. With `upright` every copy keeps the world's axes."""
+    n = np.asarray(normals, np.float64)
+    if upright:
+        one = np.ones(len(n))
+        return (np.stack([one, one * 0, one * 0], 1), np.stack([one * 0, one, one * 0], 1),
+                np.stack([one * 0, one * 0, one], 1))
+    side = np.abs(n[:, 1]) > 0.999                    # looking along y: lean on x instead
+    rx, ry = np.where(side, 1.0, 0.0), np.where(side, 0.0, 1.0)
+    tx = np.stack([ry * n[:, 2], -rx * n[:, 2], rx * n[:, 1] - ry * n[:, 0]], axis=1)      # ref x normal
+    tx = tx / np.sqrt(tx[:, 0] * tx[:, 0] + tx[:, 1] * tx[:, 1] + tx[:, 2] * tx[:, 2])[:, None]
+    ty = np.stack([n[:, 1] * tx[:, 2] - n[:, 2] * tx[:, 1], n[:, 2] * tx[:, 0] - n[:, 0] * tx[:, 2],
+                   n[:, 0] * tx[:, 1] - n[:, 1] * tx[:, 0]], axis=1)                       # normal x tx
+    return tx, ty, n
+
+
+def scatter(solid, points, normals, scale=1.0, spin=0.0, sink=0.0, upright=False):
+    """A copy of `solid` at each point: its own z along the surface normal there (or the
+    world's, `upright`), scaled, turned `spin` degrees about that axis, and pushed `sink` into
+    the surface. `scale`, `spin` and `sink` are one number or one for each point."""
+    count = len(points)
+    each = len(solid.faces) + len(solid.tris) + len(solid.ngons)
+    if count * max(each, 1) > MAX_FACES:
+        raise ExprError(f"{count} copies would be about {count * each:,} faces")
+    if not count:
+        return Solid(np.zeros((0, 3), np.float32), np.zeros((0, 4), np.int32))
+    scale, spin, sink = (np.broadcast_to(np.asarray(v, np.float64), (count,)) for v in (scale, spin, sink))
+    tx, ty, tz = frames_on(normals, upright)
+    v = solid.verts.astype(np.float64)
+    turn = np.radians(spin)
+    c, s = np.cos(turn), np.sin(turn)
+    copies = []
+    for k in range(count):
+        lx = (v[:, 0] * c[k] - v[:, 1] * s[k]) * scale[k]
+        ly = (v[:, 0] * s[k] + v[:, 1] * c[k]) * scale[k]
+        lz = v[:, 2] * scale[k] - sink[k]
+        copies.append(solid.copy(points[k] + lx[:, None] * tx[k] + ly[:, None] * ty[k] + lz[:, None] * tz[k]))
+    return join(copies)
+
+
 def mirror(solid, axes):
     """The solid plus its mirror image across each axis named (`x` mirrors across the YZ
     plane). Mirrored copies are rewound so they still face outward."""

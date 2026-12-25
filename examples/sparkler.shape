@@ -1,0 +1,25 @@
+# Sparkler: a stick, and sparks that are pure maths of their age (no stepping, a perfect loop)
+param reach  0.35 0.1 0.8      # How far sparks fly
+param fall   0.6  0 3          # Gravity on the sparks
+param sparks 6000 500 40000    # How many
+part stick
+  circle 0.0015
+  extrude 0.3
+part tip
+  circle 0.004
+  extrude 0.03
+  translate z 0.27
+  color 1, 0.75, 0.3
+particles spray
+  count sparks
+  from tip
+  life 0.35 + 0.5 * rand
+  velocity reach * (nx + 0.6 * (rand(1) - 0.5)), reach * (ny + 0.6 * (rand(2) - 0.5)), reach * (0.4 * nz + 0.5 * (rand(3) - 0.3))
+  force 0, 0, -fall
+  size 0.004 * (1 - age / life) ** 2
+  color 1, 0.55 + 0.4 * rand(4), 0.15 + 0.5 * (1 - age / life)
+  alpha 1 - age / life
+  glow
+animate
+  length 3
+  loop

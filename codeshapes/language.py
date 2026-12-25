@@ -84,7 +84,7 @@ def tokenise(line):
 
 # Keywords whose value is one plain word; everything else takes an expression, which
 # runs on until the next keyword.
-SINGLE_WORD = {"axis", "around", "clockwise", "cap", "as"}
+SINGLE_WORD = {"axis", "around", "clockwise", "cap", "as", "align"}
 
 # What each command accepts. Knowing this is what lets `move shade_r * 0.45, height`
 # keep "height" as maths while `array 6 around z` reads "around z" as a keyword.
@@ -109,6 +109,7 @@ KEYWORDS = {
     "shell": ("thickness",), "smooth": (), "close": (),
     "bevel": ("width", "segments", "shape", "angle"),
     "at": (), "mirror": (),
+    "scatter": ("on", "seed", "apart", "where", "scale", "spin", "sink", "align"),
 }
 
 PART_MODES = ("add", "subtract", "intersect")
@@ -139,7 +140,7 @@ def _key(line_no, rounds):
     or its line and the repeat rounds it sits in."""
     return (line_no,) + tuple(rounds) if rounds else line_no
 SOLID_WORDS = ("revolve", "extrude", "sweep", "loft", "surface", "translate", "rotate", "scale",
-               "array", "smooth", "bevel", "at", "mirror", "displace", "relax", "drape",
+               "array", "smooth", "bevel", "at", "mirror", "displace", "relax", "drape", "scatter",
                "color", "roughness", "metal")
 LOOK_WORDS = ("color", "roughness", "metal")     # how a part looks; they don't change its shape
 
@@ -328,32 +329,221 @@ class _Resolution:
             self.notes.append((line_no, message))
 
 
+WORD = re.compile(r"[A-Za-z_]\w*")
+DEFAULT_FPS = 24.0
+ANIMATE_WORDS = ("length", "fps", "loop", "once", "key")
+EASES = ("linear", "smooth", "in", "out", "hold")
+# top-level words: what an `animate` or `particles` block ends at
+TOP_WORDS = ("param", "let", "def", "detail", "part", "finish", "animate", "particles")
+PARTICLE_WORDS = ("count", "from", "seed", "life", "burst", "velocity", "speed", "force", "drag", "floor",
+                  "collide", "fluid", "size", "color", "alpha", "glow", "water", "shape", "substeps")
+
+
+def _texts(ops):
+    """Every piece of text in a part's lines, through profiles, paths and repeats."""
+    for entry in ops:
+        rest = entry[1]
+        if isinstance(rest, str):
+            yield rest
+            if getattr(rest, "body", None):
+                yield from _texts(rest.body)
+        else:
+            yield from _texts(rest)
+
+
+def ease(kind, u):
+    """How far along a key's stretch (0 to 1) counts as, for each word a key can end with."""
+    if kind == "smooth":
+        return u * u * (3.0 - 2.0 * u)
+    if kind == "in":
+        return u * u
+    if kind == "out":
+        return 1.0 - (1.0 - u) * (1.0 - u)
+    if kind == "hold":
+        return 0.0
+    return u
+
+
+def _keyed(stops, now, scope):
+    """A keyed slider's value at `now`: held before the first key and after the last, and
+    between two keys moved from one to the next the way the later key says."""
+    when = [number(w, scope, "a key's time") for w, _v, _e in stops]
+    value = [number(v, scope, "a key's value") for _w, v, _e in stops]
+    for a, b in zip(when, when[1:]):
+        if not b > a:
+            raise ExprError(f"a key's times go up: {b:g} comes after {a:g}")
+    if now <= when[0]:
+        return value[0]
+    if now >= when[-1]:
+        return value[-1]
+    k = max(i for i, w in enumerate(when) if w <= now)
+    u = (now - when[k]) / (when[k + 1] - when[k])
+    return value[k] + (value[k + 1] - value[k]) * ease(stops[k + 1][2], u)
+
+
+def _animate_line(animation, word, rest, line_no):
+    text = rest.strip()
+    if word in ("loop", "once"):
+        if text:
+            _fail(line_no, f"`{word}` takes nothing after it")
+        animation["mode"] = word
+    elif word in ("length", "fps"):
+        if not text:
+            _fail(line_no, "length takes seconds: `length 4`" if word == "length" else "fps takes frames a second: `fps 24`")
+        animation[word] = text
+    else:
+        found = re.match(r"^([A-Za-z_]\w*)\s+(.+)$", text)
+        if not found:
+            _fail(line_no, "a key names a slider, then `time: value` pairs: `key height 0: 0.2, 2: 0.5 smooth, 4: 0.2`")
+        stops = []
+        for piece in _top_level_split(found.group(2)):
+            if ":" not in piece:
+                _fail(line_no, f"each key is `time: value`, in seconds (got '{piece.strip()}')")
+            when, value = piece.split(":", 1)
+            how = re.search(r"\s(" + "|".join(EASES) + r")\s*$", value)
+            if how:
+                value = value[:how.start()]
+            if not when.strip() or not value.strip():
+                _fail(line_no, f"each key is `time: value`, in seconds (got '{piece.strip()}')")
+            stops.append((when.strip(), value.strip(), how.group(1) if how else "linear"))
+        animation["keys"].append((found.group(1), stops, line_no))
+
+
 class Shape:
     """A parsed shape: its sliders, worked-out values, parts, and what to do at the end."""
 
-    def __init__(self, params, parts, finish=None, lets=None, detail=None, defs=None):
+    def __init__(self, params, parts, finish=None, lets=None, detail=None, defs=None, animation=None,
+                 particles=None):
         self.params = params            # [(name, default, min, max)]
         self.parts = parts              # [(name, mode, [operations])]
         self.finish = finish or []      # operations applied to the joined result
         self.lets = lets or []          # [(name, expression, line)]
         self.detail = detail            # (text, line) or None for `normal`
         self.defs = defs or {}          # name -> ([inputs], body tree, body text, line)
+        # the `animate` block: {"length", "fps": maths or None, "mode": "loop" | "once",
+        # "keys": [(slider, [(when, value, ease)], line)], "line"}, or None
+        self.animation = animation
+        self.particles = particles or []    # the `particles` blocks: [(name, [(word, rest, line)], line)]
         self._cache = None
+        self._needs = None
+        self._built = {}                # part index -> (what it was built from, Part): see build_parts
         self.info = {}
 
     def values(self, overrides=None):
+        """Every name the maths can use, at these slider values. `overrides` may also carry
+        `time` in seconds (or `frame`): that sets `time`, `frame` and `loop`, and moves the
+        sliders the `animate` block has keys for (one given in `overrides` stays where it is put)."""
+        overrides = overrides or {}
         scope = {name: default for name, default, _lo, _hi in self.params}
         if self.defs:
             scope["_defs"] = {n: (d[0], d[1], d[2]) for n, d in self.defs.items()}
-        for key, value in (overrides or {}).items():
-            if key in scope:
+        for key, value in overrides.items():
+            if key in scope and key not in TIME_NAMES:
                 scope[key] = float(value)
+        self._clock(scope, overrides)
         for name, source, line_no in self.lets:
             try:
                 scope[name] = number(source, scope, name=name)
             except ExprError as exc:
                 _fail(line_no, str(exc))
         return scope
+
+    # -- time ---------------------------------------------------------------------------
+    def clock(self, overrides=None):
+        """(time, frame, loop, length or None, frames a second, "loop" | "once") at `overrides`."""
+        scope = self.values(overrides)
+        return scope["time"], scope["frame"], scope["loop"], scope["_length"], scope["_fps"], scope["_mode"]
+
+    def _clock(self, scope, overrides):
+        told = self.animation or {}
+        line_no = told.get("line", 0)
+        scope.update(time=0.0, frame=0.0, loop=0.0)        # so `fps` and `length` can't lean on them
+        try:
+            fps = number(told.get("fps") or DEFAULT_FPS, scope, "fps")
+            length = number(told["length"], scope, "length") if told.get("length") else None
+        except ExprError as exc:
+            _fail(line_no, str(exc))
+        if not fps > 0:
+            _fail(line_no, "fps is how many frames go by in a second: it has to be above 0")
+        if length is not None and not length > 0:
+            _fail(line_no, "length is how many seconds the animation lasts: it has to be above 0")
+        raw = overrides.get("time")
+        if raw is None:
+            raw = float(overrides["frame"]) / fps if overrides.get("frame") is not None else 0.0
+        raw = float(raw)
+        if not math.isfinite(raw):
+            raise ShapeError("time has to be a number of seconds")
+        mode = told.get("mode", "loop")
+        if length is None:                        # no length: time runs on, loop turns over each second
+            now, phase = raw, raw - math.floor(raw)
+        elif mode == "loop":
+            now = raw - length * math.floor(raw / length)
+            phase = now / length
+        else:
+            now = min(max(raw, 0.0), length)
+            phase = now / length
+        scope.update(time=now, frame=now * fps, loop=phase, _length=length, _fps=fps, _mode=mode)
+        for name, stops, key_line in told.get("keys", ()):
+            if name in overrides:
+                continue
+            try:
+                scope[name] = _keyed(stops, now, scope)
+            except ExprError as exc:
+                _fail(key_line, str(exc))
+
+    def needs(self):
+        """For each part, (the names its build reads, the earlier parts it measures against),
+        found by reading its lines: more than it uses is fine, less never happens. A part
+        whose names all hold the values they had last time doesn't have to be built again."""
+        if self._needs is not None:
+            return self._needs
+        through = {name: set(WORD.findall(d[2])) for name, d in self.defs.items()}
+        index = {name: k for k, (name, _m, _o) in enumerate(self.parts)}
+        out = []
+        for k, (_name, _mode, ops) in enumerate(self.parts):
+            names, todo = set(), set()
+            for text in _texts(ops):
+                todo |= set(WORD.findall(text))
+            while todo:
+                word = todo.pop()
+                if word in names:
+                    continue
+                names.add(word)
+                todo |= through.get(word, set()) - names
+            out.append((frozenset(names), tuple(sorted(index[n] for n in names if index.get(n, k) < k))))
+        self._needs = out
+        return out
+
+    def timed(self):
+        """The names whose values change with time: `time`, `frame`, `loop`, the sliders with
+        keys, and every `let` worked out from one of them."""
+        timed = set(TIME_NAMES) | {name for name, _s, _l in (self.animation or {}).get("keys", ())}
+        for name, source, _line in self.lets:                 # in order, so one pass is enough
+            if timed & self._reach(set(WORD.findall(source))):
+                timed.add(name)
+        return timed
+
+    def moving(self):
+        """The names of the parts that change with time: they use `time`, `frame` or `loop`, a
+        slider with keys, a `let` worked out from one, or measure against a part that does."""
+        timed = self.timed()
+        out, moved = [], set()
+        for k, (names, measured) in enumerate(self.needs()):
+            if names & timed or moved & set(measured):
+                moved.add(k)
+                out.append(self.parts[k][0])
+        return out
+
+    def _reach(self, names):
+        todo, seen = set(names), set()
+        while todo:
+            word = todo.pop()
+            if word in seen:
+                continue
+            seen.add(word)
+            if word in self.defs:
+                todo |= set(WORD.findall(self.defs[word][2]))
+        return seen
 
     # -- resolution -------------------------------------------------------------------
     def tolerance(self):
@@ -419,15 +609,17 @@ class Shape:
             raise ShapeError(f"displace is 'geometry' or 'map', not {displace!r}")
         plan, tolerance, at_defaults, label, chosen, notes = self._resolution()
         self.info = {"detail": label, "tolerance": tolerance, "chosen": chosen, "notes": notes}
-        defaults = {name: default for name, default, _lo, _hi in self.params}
         if displace == "map":
             res = _Resolution("use", tolerance, plan) if tolerance is not None else None
             return _build_all(self.parts, self.values(overrides), res, hold=max(0, int(refine)))
-        if not overrides or all(abs(float(overrides.get(k, v)) - v) < 1e-15 for k, v in defaults.items()):
+        scope, start = self.values(overrides), self.values()
+        watched = [name for name, _d, _lo, _hi in self.params] + ["time"]
+        if all(abs(scope[k] - start[k]) < 1e-15 for k in watched):
             return [Part(p.name, p.mode, p.solid.copy(), list(p.bevels), look=p.look) for p in at_defaults]
-        scope = self.values(overrides)
         res = _Resolution("use", tolerance, plan) if tolerance is not None else None
-        return _build_all(self.parts, scope, res)
+        # a part is built again only if a name it reads has changed since it was last built,
+        # so a slider (or the clock) only costs the parts that use it
+        return _build_all(self.parts, scope, res, kept=(self._built, self.needs()))
 
     def finish_options(self, overrides=None):
         """What to do once the parts are combined: bevels, smooth."""
@@ -470,7 +662,8 @@ class Shape:
         return solids.join([p.solid for p in self.build_parts(overrides)])
 
 
-RESERVED = ("t", "pi", "tau", "e")
+TIME_NAMES = ("time", "frame", "loop")      # seconds, frames, and 0..1 through the animation
+RESERVED = ("t", "pi", "tau", "e") + TIME_NAMES
 
 
 def parse(source):
@@ -478,6 +671,9 @@ def parse(source):
     params, parts, finish, lets = [], [], [], []
     defs = {}
     detail = None
+    animation = None
+    groups = []                          # the `particles` blocks
+    section = None                       # "animate" or "particles" while inside one
     current = None                       # (name, mode, [ops])
     block = None                         # the profile or path being written into
     in_finish = False
@@ -495,6 +691,39 @@ def parse(source):
         if repeats and word not in REPEAT_WORDS:
             _fail(line_no, f"'{word}' can't be repeated: inside a repeat go move, line, arc, curve, "
                            "follow, spline and more repeats")
+
+        if word == "animate":
+            if animation is not None:
+                _fail(line_no, "a shape has one `animate` block")
+            if rest.strip():
+                _fail(line_no, "`animate` takes nothing after it: its lines go underneath (length, fps, loop, once, key)")
+            animation = {"length": None, "fps": None, "mode": "loop", "keys": [], "line": line_no}
+            section, block = "animate", None
+            continue
+        if word == "particles":
+            name = rest.strip()
+            if not re.match(r"^[A-Za-z_]\w*$", name):
+                _fail(line_no, "particles need a name: `particles sparks`, with their lines underneath")
+            if any(name == g[0] for g in groups) or any(name == p[0] for p in parts) or name in seen or name in defs:
+                _fail(line_no, f"'{name}' is declared twice")
+            groups.append((name, [], line_no))
+            section, block = "particles", None
+            continue
+        if section is not None:
+            if word in TOP_WORDS:
+                section = None
+            elif section == "particles":
+                if word not in PARTICLE_WORDS:
+                    _fail(line_no, f"under `particles` go {', '.join(PARTICLE_WORDS)}, not '{word}'")
+                if any(word == w for w, _r, _l in groups[-1][1]) and word != "force":
+                    _fail(line_no, f"'{word}' is said twice for these particles")
+                groups[-1][1].append((word, rest, line_no))
+                continue
+            elif section == "animate":
+                if word not in ANIMATE_WORDS:
+                    _fail(line_no, f"under `animate` go length, fps, loop, once and key, not '{word}'")
+                _animate_line(animation, word, rest, line_no)
+                continue
 
         if word == "finish":
             in_finish = True
@@ -622,10 +851,17 @@ def parse(source):
 
     if not parts:
         raise ShapeError("nothing to build: describe a profile and a revolve or extrude")
+    for name, _lines, group_line in groups:
+        if any(name == p[0] for p in parts):
+            _fail(group_line, f"'{name}' is declared twice")
     clash = sorted(set(defs) & seen)
     if clash:
         _fail(defs[clash[0]][3], f"'{clash[0]}' is both a def and a param or let")
-    return Shape(params, parts, finish, lets, detail, defs)
+    for name, _stops, key_line in (animation or {}).get("keys", ()):
+        if name not in seen or name in defs or any(name == n for n, _e, _l in lets):
+            _fail(key_line, f"a key moves a slider, and '{name}' isn't one. Sliders: "
+                            + (", ".join(p[0] for p in params) or "none"))
+    return Shape(params, parts, finish, lets, detail, defs, animation, groups)
 
 
 class Outline(list):
@@ -1036,13 +1272,26 @@ def _curved(ops):
                for w, r, _l in ops)
 
 
-def _build_all(parts, scope, res, hold=None):
+def _build_all(parts, scope, res, hold=None, kept=None):
     """Every part in order; a part's maths can measure the distance to one built before it.
-    With `hold` (how much `refine` to keep), each part is built light, for baking."""
-    built, others = [], {}
-    for n, m, ops in parts:
+    With `hold` (how much `refine` to keep), each part is built light, for baking.
+    With `kept` (what was built last time, what each part needs), a part none of whose names
+    has changed is handed back as it was."""
+    built, others, stamps = [], {}, []
+    for k, (n, m, ops) in enumerate(parts):
         look = {}
-        if hold is None:
+        if kept is not None:
+            names, measured = kept[1][k]
+            stamp = (tuple((name, scope[name]) for name in sorted(names) if isinstance(scope.get(name), float)),
+                     tuple(stamps[j] for j in measured))
+            stamps.append(stamp)
+            if k in kept[0] and kept[0][k][0] == stamp:
+                p = kept[0][k][1]
+                part = Part(p.name, p.mode, p.solid.copy(), list(p.bevels), look=p.look)
+            else:
+                part = Part(n, m, *_build_part(n, m, ops, scope, res, others, look=look), look=look)
+                kept[0][k] = (stamp, Part(part.name, part.mode, part.solid.copy(), list(part.bevels), look=part.look))
+        elif hold is None:
             part = Part(n, m, *_build_part(n, m, ops, scope, res, others, look=look), look=look)
         else:
             held = {"refine": hold, "detail": [], "base": None, "moved": False}
@@ -1139,6 +1388,58 @@ def _drape(solid, named, scope, others, line_no):
     gap = number(named.get("gap", 0), scope, "gap")
     floor = number(named["floor"], scope, "floor") if "floor" in named else None
     return solids.drape(solid, target, rounds, gap, floor)
+
+
+SCATTER_MAX = 200000
+
+
+def scatter_spots(positional, named, scope, others, line_no):
+    """Where a `scatter` line puts things: (points, normals, the names its maths can use at
+    each point: x y z, nx ny nz, i (the point's number) and rand (0 to 1, its own))."""
+    from .expr import _hash01
+    if len(positional) != 1 or "on" not in named:
+        _fail(line_no, "scatter needs how many and what on: `scatter 200 on body`")
+    count = integer(positional[0], scope, "how many to scatter", 0, SCATTER_MAX)
+    targets = []
+    for name in _top_level_split(named["on"]):
+        name = name.strip()
+        if name not in others:
+            _fail(line_no, f"scatter on '{name}': no part called that is written above this line"
+                           + (f" (there {'is' if len(others) == 1 else 'are'}: {', '.join(others)})" if others else ""))
+        targets.append(others[name])
+    seed = integer(named.get("seed", 0), scope, "seed")
+    points, normals = solids.scatter_points(targets, count, seed)
+    i = np.arange(count, dtype=np.int64)
+    key = np.full(count, seed, np.int64)
+
+    def names(keep):
+        return {**scope, "x": points[keep, 0], "y": points[keep, 1], "z": points[keep, 2],
+                "nx": normals[keep, 0], "ny": normals[keep, 1], "nz": normals[keep, 2],
+                "i": i[keep].astype(np.float64), "rand": _hash01(i[keep], key[keep], key[keep] * 0 + 5)}
+    keep = np.ones(count, bool)
+    if "where" in named:
+        chance = np.broadcast_to(np.asarray(evaluate(named["where"], names(keep)), np.float64), (count,))
+        keep = _hash01(i, key, key * 0 + 4) < chance
+    if "apart" in named:
+        apart = number(named["apart"], scope, "apart")
+        kept = np.flatnonzero(keep)
+        keep[kept[~solids.thinned(points[kept], apart)]] = False
+    return points[keep], normals[keep], names(keep)
+
+
+def _scatter(solid, positional, named, scope, others, line_no):
+    points, normals, names = scatter_spots(positional, named, scope, others, line_no)
+    how = str(named.get("align", "normal")).lower()
+    if how not in ("normal", "up"):
+        _fail(line_no, "align takes `normal` (each copy stands on the surface) or `up` (each stays upright)")
+
+    def each(word, default):
+        value = np.asarray(evaluate(named.get(word, default), names), np.float64)
+        if not np.isfinite(value).all():
+            raise ExprError(f"{word} came out as something that isn't a number: check the maths")
+        return value
+    return solids.scatter(solid, points, normals, each("scale", 1.0), each("spin", 0.0), each("sink", 0.0),
+                          upright=how == "up")
 
 
 def _look(word, positional, scope, line_no):
@@ -1309,6 +1610,10 @@ def _build_part(name, mode, ops, scope, res=None, others=None, held=None, look=N
                         _fail(line_no, f"each position needs x, y and z (got {len(g)} numbers)")
                     spots.append(tuple(number(v, scope, name="position") for v in g))
                 solid = solids.place(solid, spots)
+            elif word == "scatter":
+                if solid is None:
+                    _fail(line_no, "scatter needs something to copy: put it after revolve, extrude, surface…")
+                solid = _scatter(solid, positional, named, scope, others, line_no)
             elif word == "mirror":
                 if solid is None:
                     _fail(line_no, "mirror needs something to mirror")

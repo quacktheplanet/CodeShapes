@@ -3,6 +3,9 @@
     codeshapes build knob.shape -o knob.stl --set dia=0.04      (.stl, .obj or .glb)
     codeshapes build knob.shape -o knob.part                    (CAD export)
     codeshapes build stone.shape -o stone.glb --bake 2048       (displace as a normal map)
+    codeshapes build wave.shape -o wave.glb --frames            (the whole animation, in one file)
+    codeshapes build wave.shape -o out/wave_###.obj --frames 0 48   (a file for each frame)
+    codeshapes build fountain.shape -o water.ply --time 2       (the particles, as a point cloud)
     codeshapes page  knob.shape gear.shape -o models.html
     codeshapes check knob.shape
 
@@ -13,9 +16,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 
-from . import export, page, partdown, report
+from . import export, page, partdown, particles, report
 from .expr import ExprError
 from .language import parse
 
@@ -55,10 +59,68 @@ def _mesh_line(mesh):
     return report.line(m)
 
 
+def moment(shape, args):
+    """The sliders from --set, with the time from --time or --frame."""
+    values = slider_values(shape, args.set)
+    if args.time is not None and args.frame is not None:
+        raise ExprError("give --time (seconds) or --frame, not both")
+    if args.time is not None:
+        values["time"] = args.time
+    elif args.frame is not None:
+        values["frame"] = args.frame
+    return values
+
+
+def write_particles(shape, args, out, values):
+    system = particles.System(shape, args.particles, values)
+    time = values["time"] if "time" in values else values.get("frame", 0.0) / system.fps
+    state = system.at(time)
+    with open(out, "wb") as fh:
+        fh.write(particles.ply_bytes(state))
+    print(f"wrote {out} ({int(state['alive'].sum()):,} of {system.count:,} particles '{state['name']}' at {state['time']:g} s, metres)")
+
+
+def cmd_frames(args, shape, out):
+    """--frames: the animation as one moving .glb, or as a file for each frame (# in the name)."""
+    values = slider_values(shape, args.set)
+    if args.time is not None or args.frame is not None:
+        raise ExprError("--frames writes many moments: leave --time and --frame out")
+    if args.bake or args.occlusion:
+        raise ExprError("--bake and --occlusion are for one still mesh: leave --frames out")
+    if len(args.frames) not in (0, 2):
+        raise ExprError("--frames takes nothing (the whole animation) or a first and a last frame: `--frames 0 48`")
+    span = args.frames or None
+    if "#" not in os.path.basename(out):
+        if not out.lower().endswith(".glb"):
+            raise ExprError("one moving file has to be a .glb; for a file for each frame put # in the name: `-o wave_###.obj`")
+        data, count, fps = export.animation(shape, values, span)
+        with open(out, "wb") as fh:
+            fh.write(data)
+        print(f"wrote {out} ({count} frames at {fps:g} a second, {len(data):,} bytes, metres)")
+        return
+    first, last, fps, _loops = export.frames_of(shape, values, span)
+    folder, name = os.path.split(out)
+    run = len(re.search(r"#+", name).group(0))
+    cloud = out.lower().endswith(".ply")
+    system = particles.System(shape, args.particles, values) if cloud else None
+    for f in range(first, last + 1):
+        path = os.path.join(folder, re.sub(r"#+", str(f).zfill(run), name, count=1))
+        if cloud:
+            with open(path, "wb") as fh:
+                fh.write(particles.ply_bytes(system.at(f / system.fps)))
+        else:
+            export.write(export.build(shape, {**values, "frame": f}), path, args.scale, uv=args.uv)
+    print(f"wrote {last - first + 1} files, {os.path.join(folder, name)} for frames {first} to {last} ({fps:g} a second)")
+
+
 def cmd_build(args):
     _title, _sub, source = read(args.file)
     shape = parse(source)
     out = args.output or os.path.splitext(args.file)[0] + ".obj"
+    if args.frames is not None:
+        return cmd_frames(args, shape, out)
+    if out.lower().endswith(".ply"):
+        return write_particles(shape, args, out, moment(shape, args))
     if out.lower().endswith(".part"):
         if args.bake or args.occlusion or args.scale or args.uv != "atlas":
             raise ExprError("a .part file is solid CAD in millimetres: --bake, --occlusion, --scale and --uv are for meshes")
@@ -76,11 +138,11 @@ def cmd_build(args):
                             "write to a .glb and leave --uv out")
         if args.tolerance is not None and args.refine:
             raise ExprError("--tolerance chooses the refine itself: give it or --refine, not both")
-        mesh = export.build(shape, slider_values(shape, args.set), displace="map", refine=args.refine,
+        mesh = export.build(shape, moment(shape, args), displace="map", refine=args.refine,
                             tolerance=args.tolerance)
         picture = export.bake_normal_map(mesh, args.bake)
     else:
-        mesh = export.build(shape, slider_values(shape, args.set))
+        mesh = export.build(shape, moment(shape, args))
     shade = None
     if args.occlusion:
         if not out.lower().endswith(".glb") or args.uv != "atlas":
@@ -132,6 +194,21 @@ def cmd_check(args):
     parts = shape.build_parts(values)
     for name, default, lo, hi in shape.params:
         print(f"slider {name} = {values.get(name, default):g}  ({lo:g} to {hi:g})")
+    _t, _f, _p, length, fps, mode = shape.clock(values)
+    if shape.animation or shape.moving():
+        keyed = [k[0] for k in (shape.animation or {}).get("keys", ())]
+        print("time: " + (f"{length:g} s at {fps:g} frames a second, " + ("looping" if mode == "loop" else "played once")
+                          if length else f"runs on, {fps:g} frames a second")
+              + f" · moving parts: {', '.join(shape.moving()) or 'none'}" + (f" · keyed sliders: {', '.join(keyed)}" if keyed else ""))
+    for name, _lines, _line in shape.particles:
+        system = particles.System(shape, name, values)
+        print(f"particles {name}: {system.count:,}, " + ("worked out from their age (no stepping)" if system.pure else
+              f"stepped {system.rate:g} times a second" + (f", {system.lead} steps of run-in" if system.lead else ""))
+              + (", born on " + ", ".join(system.spec["source"]) if system.spec["source"] else "")
+              + (f", bouncing off {system.spec['collide'][0]}" if system.spec["collide"] else "")
+              + (", a liquid in a box of {} by {} by {} cells".format(*system.fluid[1][2]) if system.fluid else "")
+              + (", drawn as water" if system.spec["water"] else "")
+              + (f", each drawn as {system.spec['shape']}" if system.spec["shape"] else ""))
     for part in parts:
         print(report.line(report.measure_solid(part.solid), label=f"part {part.name} ({part.mode}): "))
     notes = report.lint_parts(parts)
@@ -174,6 +251,13 @@ def main(argv=None):
     b.add_argument("--tolerance", type=float, default=None, metavar="METRES",
                    help="with --bake: instead of --refine, keep the least refine that holds the mesh's "
                         "outline within this distance of the full one (0.0005 is half a millimetre)")
+    b.add_argument("--time", type=float, default=None, metavar="SECONDS", help="build the shape as it is at this time")
+    b.add_argument("--frame", type=float, default=None, metavar="N", help="build the shape as it is at this frame")
+    b.add_argument("--frames", type=int, nargs="*", default=None, metavar="N",
+                   help="write the animation: all of it, or from a first to a last frame. To a .glb it is one "
+                        "moving file; with # in the name (wave_###.obj) it is a file for each frame")
+    b.add_argument("--particles", default=None, metavar="NAME",
+                   help="for .ply: which particles to write as a point cloud (the first, if not said)")
     b.set_defaults(run=cmd_build)
 
     p = sub.add_parser("page", help="write a live web page with sliders and an editor")

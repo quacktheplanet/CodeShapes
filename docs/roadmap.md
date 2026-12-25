@@ -18,6 +18,15 @@ in [design.md](design.md).
   material per part.
 - **Baked maps**: a `displace` can go into a normal map instead of into geometry, and ambient
   occlusion can be baked for any shape.
+- **Time**: `time`, `frame` and `loop` in any maths, and an `animate` block with a length,
+  looping or playing once, and keys on sliders. The topology holds from frame to frame, and
+  only the parts that use the clock are rebuilt. An animation exports as one glTF file (morph
+  targets) or a file for each frame.
+- **Scatter**: copies of a part spread over other parts, thinned, masked, scaled and turned by
+  maths, the same in both builds.
+- **Particles**: a `particles` block (births on a part, forces, drag, a floor, collisions with a
+  part, bursts, glow, a part drawn at each one). numpy is the reference; the page runs the same
+  steps on the graphics card, checked against it in headless Chrome. Loops close exactly.
 - **UVs without unwrapping**: UVs are carried through booleans, and glTF files get one layout
   for the whole shape, with every surface at the same scale and none overlapping.
 
@@ -77,8 +86,38 @@ These are the steps proposed in [design.md](design.md), in order.
   surface by distance.
 - **`relax keep size` has no way to hold a border.** An option to hold an open sheet's edge
   still would help.
-- **No animation over time.** Everything is a function of the sliders; there is no frame or
-  time input yet.
+
+### Time, scatter and particles
+
+- **A moving shape is rebuilt on the processor.** A part that uses the clock is built again
+  every frame (the pulse example, 4,700 vertices, takes about 40 ms a frame in a browser on two
+  slow cores). The next step is to send such a part's mesh once and run its `surface` or
+  `displace` maths in the vertex shader, as particles already do.
+- **A moving glTF has no UVs or textures,** and is as big as its frames: the pulse example's 96
+  frames are 12 MB.
+- **A moving shape with booleans** is cut again every frame, and can't be one glTF file if the
+  cut changes its faces (it can still be a file for each frame).
+- **Particles are drawn by the live page only.** glTF has no particles; they export as PLY point
+  clouds. There is no Blender side yet: CodeNodes carries its own copy of this language and has
+  its own particle engine, and the two are not joined.
+- **The page uses WebGL 2** (three.js 0.147). WebGPU compute would need the particle shaders
+  written a second time in three.js's own shading language.
+- **Collisions** are with one part, through a 32-point grid: fine features are rounded over.
+- **A fluid is coarse.** Its box is two particles to a cell and 64 cells a side at most, the
+  flow is settled on cell middles (not the staggered grid a careful solver uses), and the
+  pressure is 30 rounds of averaging a step. It fills and levels; it doesn't make fine
+  splashes, thin sheets or surface tension, and its pool stands about a sixth higher than
+  it should. A fluid can't loop, and its particles are not checked one for one against the
+  reference past the first quarter second (the motion is chaotic), only as a whole.
+- **Water doesn't bend light.** The surface mirrors a made-up sky and takes a highlight from
+  the sun, and what is behind shows through by plain see-through. Spray is drawn as separate
+  balls. The surface is drawn at 720 lines at most and can show faint streaks.
+- **A part drawn at each particle** (`shape`) casts no shadow, and is not hidden when the shape
+  has booleans that join it to others.
+- **Glow adds light,** so on the page's light background it washes out to white; it reads best
+  on the dark theme.
+- **Scatter** copies are real geometry, so 20,000 blades are 20,000 meshes joined. They are not
+  yet kept as instances for a page or a glTF file to draw from one copy.
 
 ### Distance
 
