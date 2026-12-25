@@ -275,7 +275,7 @@ function geometry(solid) {
 
 const values = {};
 data.params.forEach((p) => { values[p.name] = p.default; });
-let framed = false, pending = false, homeView = null, last = null, fitV = 1, fitH = 1, engineFailed = false;
+let framed = false, sized = false, pending = false, homeView = null, last = null, fitV = 1, fitH = 1, engineFailed = false;
 // time: a clock the page keeps, shown when something in the shape moves or it has particles
 const clock = { t: 0, playing: true, shown: false, moving: false, length: null, mode: "loop", keyed: new Set(), last: 0 };
 const clockEl = document.getElementById("clock"), playBtn = document.getElementById("play"), scrub = document.getElementById("scrub"), nowOut = document.getElementById("now");
@@ -302,7 +302,7 @@ scrub.addEventListener("input", () => { clock.t = Number(scrub.value); setPlayin
 function home(centre, radius) {
   // far enough back that the whole model fits the part of the screen the panel leaves free
   if (centre) homeView = { target: centre.clone(), radius };
-  if (!homeView) return;
+  if (!homeView || !sized) return;            // a page opened out of sight has no size yet: it is framed when it gets one
   const t = Math.tan(camera.fov * Math.PI / 360), half = Math.atan(Math.min(t * fitV, t * camera.aspect * fitH));
   const dir = new THREE.Vector3(1.9, 1.1, 2.3).normalize();
   camera.position.copy(homeView.target).addScaledVector(dir, homeView.radius / Math.sin(half));
@@ -500,15 +500,17 @@ document.getElementById("reset").addEventListener("click", () => {
 // keep the model in the part of the screen the panel doesn't cover
 function resize() {
   const w = stage.clientWidth, h = stage.clientHeight, r = panel.getBoundingClientRect();
+  if (!w || !h) return;
   renderer.setSize(w, h, false); camera.aspect = w / h;
   const across = r.width > w * 0.6;                            // across the bottom (phones), or down the left
   const dx = across ? 0 : Math.min(r.right, w * 0.5), dy = across ? Math.min(h - r.top, h * 0.5) : 0;
   camera.setViewOffset(w, h, -dx / 2, dy / 2, w, h);
   camera.updateProjectionMatrix();
   fitH = (w - dx) / w; fitV = (h - dy) / h;
+  if (!sized) { sized = true; home(); }
 }
 window.addEventListener("resize", resize);
-if (window.ResizeObserver) new ResizeObserver(resize).observe(panel);
+if (window.ResizeObserver) { const watch = new ResizeObserver(resize); watch.observe(panel); watch.observe(stage); }
 
 // ---- particles: the shape's `particles` blocks, stepped and drawn on the graphics card -----
 // CodeShapes.particleProgram writes each block as GLSL. Where a particle is and how fast it is

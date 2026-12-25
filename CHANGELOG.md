@@ -47,6 +47,10 @@ Shapes move. Time, scatter and particles, in the package and the browser build a
   inside was drawn on the outside. Smoothing the water's depth was bringing hidden water
   forward. The shape's parts now go into that picture's depth first, so what they hide never
   enters it. Seen from underneath, about a thousand stray pixels became none.
+- **Fixed: a page opened out of sight came up empty.** A page loaded in a frame that was
+  hidden or had no size yet (a panel that opens later) worked out its view from that empty
+  size, so the model was never in the picture. It is now framed when the page first gets a
+  size, and the page follows its drawing area's size as well as the window's.
 - **Fixed: fast particles went through thin walls.** A drop moving more than a wall's
   thickness in one step stepped over it: in the fountain, 839 of about 2,000 landed drops
   ended up under the bowl. Each step now looks along the particle's path, on a finer grid

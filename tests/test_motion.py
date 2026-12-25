@@ -636,6 +636,52 @@ def test_water_behind_a_wall_is_not_drawn_through_it():
     assert blue[lower:].sum() == 0
 
 
+def test_a_page_opened_out_of_sight_frames_its_model_when_shown():
+    """A page can be loaded in a frame that is hidden or has no size yet, as in a panel that opens
+    later. (The view used to be worked out from that empty size, and the model was never seen.)"""
+    sync = pytest.importorskip("playwright.sync_api")
+    image = pytest.importorskip("PIL.Image")
+    chrome, three = _chrome(), _local("three", "build/three.min.js")
+    if chrome is None or three is None:
+        pytest.skip("needs Chrome and `npm install --no-save three@0.147.0` next to the tests")
+    work = tempfile.mkdtemp(prefix="codeshapes_page_")
+    seen = {}
+    try:
+        html, host = os.path.join(work, "page.html"), os.path.join(work, "host.html")
+        page.shape_page(html, BOWL.replace("part basin\n  surface bowl cap no\n", "part basin\n  surface bowl cap no\n  color 0.1, 0.1, 0.1\n"), title="late")
+
+        def serve(route):
+            rest = route.request.url.split("/npm/", 1)[-1].split("?")[0]
+            package, _, path = rest.partition("/")
+            local = os.path.join(os.path.dirname(three), package.rsplit("@", 1)[0], path)
+            if "cdn.jsdelivr.net" in route.request.url and os.path.isfile(local):
+                return route.fulfill(path=local, content_type="application/javascript", headers={"access-control-allow-origin": "*"})
+            return route.abort()
+        with sync.sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=chrome, headless=True, args=[
+                "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--no-sandbox"])
+            for name, start, show in (("hidden", "display:none", "f.style.display = 'block'"),
+                                      ("no size", "width:0;height:0", "f.style.width = '700px'; f.style.height = '500px'")):
+                with open(host, "w") as out:
+                    out.write(f"<body style='margin:0'><iframe id='f' src='file://{html}' style='border:0;width:700px;height:500px;{start}'></iframe>")
+                tab = browser.new_page(viewport={"width": 700, "height": 500})
+                tab.route("https://**/*", serve)
+                tab.goto("file://" + host)
+                tab.frames[1].wait_for_function("window.shapeStats !== undefined", timeout=60000)
+                tab.wait_for_timeout(300)
+                tab.evaluate("() => { const f = document.getElementById('f'); %s; }" % show)
+                tab.wait_for_timeout(600)
+                shot = os.path.join(work, "shot.png")
+                tab.screenshot(path=shot)
+                seen[name] = int((np.asarray(image.open(shot).convert("RGB")).astype(int).sum(axis=2) < 150).sum())
+                tab.close()
+            browser.close()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    for name, dark in seen.items():
+        assert dark > 2000, f"opened {name}, the bowl isn't in the picture ({dark} dark pixels)"
+
+
 def test_export_takes_a_time():
     shape = parse(WAVE)
     still, later = export.build(shape), export.build(shape, {"time": 1.0})
