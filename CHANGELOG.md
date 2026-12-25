@@ -43,6 +43,10 @@ Shapes move. Time, scatter and particles, in the package and the browser build a
   over the first 24 steps; after that the two are compared as a whole.
 - **Water.** `water` draws a block's particles as one smooth surface, lit from its slope,
   instead of dots.
+- **Fixed: water showed through the part holding it.** Along a bowl's edges, water lying
+  inside was drawn on the outside. Smoothing the water's depth was bringing hidden water
+  forward. The shape's parts now go into that picture's depth first, so what they hide never
+  enters it. Seen from underneath, about a thousand stray pixels became none.
 - **Fixed: fast particles went through thin walls.** A drop moving more than a wall's
   thickness in one step stepped over it: in the fountain, 839 of about 2,000 landed drops
   ended up under the bowl. Each step now looks along the particle's path, on a finer grid

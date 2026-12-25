@@ -581,6 +581,61 @@ def test_the_page_moves_particles_where_numpy_does(name, source, when, close):
     assert np.abs(look[shown, :3] - want["color"][shown]).max() < 1e-4
 
 
+def test_water_behind_a_wall_is_not_drawn_through_it():
+    """Seen from underneath, the bowl hides the water lying in it. (Smoothing the water's depth
+    used to bring hidden water forward, so it showed along the bowl's edges.)"""
+    sync = pytest.importorskip("playwright.sync_api")
+    image = pytest.importorskip("PIL.Image")
+    chrome, three = _chrome(), _local("three", "build/three.min.js")
+    if chrome is None or three is None:
+        pytest.skip("needs Chrome and `npm install --no-save three@0.147.0` next to the tests")
+    work = tempfile.mkdtemp(prefix="codeshapes_page_")
+    try:
+        html, shot = os.path.join(work, "page.html"), os.path.join(work, "below.png")
+        page.shape_page(html, BOWL.replace("part basin\n  surface bowl cap no\n", "part basin\n  surface bowl cap no\n  color 0.3, 0.3, 0.3\n")
+                        .replace("  water\n", "  water\n  size 0.01\n  color 0.1, 0.4, 1\n"), title="from below")
+
+        def serve(route):
+            rest = route.request.url.split("/npm/", 1)[-1].split("?")[0]
+            package, _, path = rest.partition("/")
+            local = os.path.join(os.path.dirname(three), package.rsplit("@", 1)[0], path)
+            if "cdn.jsdelivr.net" in route.request.url and os.path.isfile(local):
+                return route.fulfill(path=local, content_type="application/javascript", headers={"access-control-allow-origin": "*"})
+            return route.abort()
+        with sync.sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=chrome, headless=True, args=[
+                "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--no-sandbox"])
+            tab = browser.new_page(viewport={"width": 1000, "height": 700})
+            problems = []
+            tab.on("pageerror", lambda e: problems.append(str(e)))
+            tab.route("https://**/*", serve)
+            tab.goto("file://" + html)
+            tab.wait_for_function("window.shapeStats !== undefined", timeout=60000)
+            for _ in range(40):
+                tab.evaluate("(t) => window.shapeTime(t)", 3.0)
+                if not tab.evaluate("() => window.particleProbe().behind"):
+                    break
+            tab.mouse.move(650, 350)                         # drag the view round to look up at the bowl
+            tab.mouse.down()
+            tab.mouse.move(650, 200, steps=8)
+            tab.mouse.up()
+            tab.wait_for_timeout(300)
+            tab.evaluate("(t) => window.shapeTime(t)", 3.0)
+            tab.screenshot(path=shot, clip={"x": 340, "y": 0, "width": 660, "height": 700})
+            browser.close()
+        assert not problems, problems[:2]
+        seen = np.asarray(image.open(shot).convert("RGB")).astype(int)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    dark = seen.sum(axis=2) < 420                                           # the bowl: much darker than the page
+    rows = np.flatnonzero(dark.sum(axis=1) > 40)
+    assert len(rows) > 100, "the bowl isn't in the picture"
+    blue = seen[..., 2] - seen[..., 0] > 30
+    lower = rows.min() + (rows.max() - rows.min()) // 4                     # clear of the jet above the rim
+    assert blue[:rows.min()].sum() > 30, "the jet above the bowl should still be drawn"
+    assert blue[lower:].sum() == 0
+
+
 def test_export_takes_a_time():
     shape = parse(WAVE)
     still, later = export.build(shape), export.build(shape, {"time": 1.0})

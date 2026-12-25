@@ -559,7 +559,8 @@ void csInstance() {
   csTint = cs_tint;
 }`;
 // ---- water: a `water` block's particles drawn as one surface ------------------------------
-// Each particle is drawn as a ball into a texture of how far away the nearest water is, and
+// Each particle is drawn as a ball into a texture of how far away the nearest water is (with
+// the shape's own parts drawn into its depth first, so they hide what is behind them), and
 // again, added up, into one of how much water the eye looks through. The first is smoothed
 // (keeping edges where the depth jumps) until the balls run together, and a last pass over
 // the screen turns it into a surface: its slope from the depth, a mirror at grazing angles,
@@ -648,7 +649,7 @@ void main() {
   #include <tonemapping_fragment>
   #include <${OUT_CHUNK}>
 }`;
-const water = { depth: null, thick: null, a: null, b: null,
+const water = { depth: null, thick: null, a: null, b: null, solid: new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide }),
   blur: new THREE.RawShaderMaterial({ vertexShader: QUAD_VS, fragmentShader: WATER_BLUR_FS, uniforms: { tIn: { value: null }, uDir: { value: new THREE.Vector2(1, 0) },
     uTexel: { value: new THREE.Vector2() }, uReach: { value: 0.01 }, uPxW: { value: 1 } } }),
   final: new THREE.ShaderMaterial({ vertexShader: WATER_FINAL_VS, fragmentShader: WATER_FINAL_FS, transparent: true, depthTest: true, depthWrite: true,
@@ -667,6 +668,7 @@ function drawWater() {
     for (const t of [water.depth, water.thick, water.a, water.b]) if (t) t.dispose();
     const make = (tw, th, type, filter, depthBuffer) => new THREE.WebGLRenderTarget(tw, th, { type, format: THREE.RGBAFormat, minFilter: filter, magFilter: filter, depthBuffer, stencilBuffer: false });
     water.depth = make(w, h, THREE.FloatType, THREE.NearestFilter, true);
+    water.depth.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);     // a fine depth: water lies millimetres from the walls
     water.a = make(w, h, THREE.FloatType, THREE.NearestFilter, false); water.b = make(w, h, THREE.FloatType, THREE.NearestFilter, false);   // never blended across an edge: that would invent depths
     water.thick = make(Math.max(1, w >> 1), Math.max(1, h >> 1), THREE.HalfFloatType, THREE.LinearFilter, false);
   }
@@ -677,7 +679,13 @@ function drawWater() {
   f.uTexel.value.set(1 / w, 1 / h); bu.uTexel.value.set(1 / w, 1 / h); bu.uPxW.value = h * px;
   renderer.autoClear = false;
   for (const sys of wet) {
-    emptied(water.depth);                                                  // how far away the nearest water is
+    // how far away the nearest water is. Everything solid goes into this picture's depth first,
+    // so water behind a wall never gets into it: smoothing can't then bring hidden water forward
+    emptied(water.depth);
+    const background = scene.background, shadows = renderer.shadowMap.autoUpdate;
+    scene.background = null; scene.overrideMaterial = water.solid; sparks.visible = ground.visible = false; renderer.shadowMap.autoUpdate = false;
+    renderer.render(scene, camera);                                        // the parts only: the ground is just a shadow, and hides nothing
+    scene.background = background; scene.overrideMaterial = null; sparks.visible = ground.visible = true; renderer.shadowMap.autoUpdate = shadows;
     sys.u.uPx.value = h * px; sys.object.material = sys.depthMat; renderer.render(sys.waterScene, camera);
     emptied(water.thick);                                                  // how much water the eye looks through
     sys.u.uPx.value = (h >> 1) * px; sys.object.material = sys.thickMat; renderer.render(sys.waterScene, camera);
