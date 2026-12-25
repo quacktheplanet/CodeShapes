@@ -401,7 +401,7 @@ class _Reader:
             play = self.value(grow(named["backlash"])) if named.get("backlash") else None
             out["gear"] = (self.value(teeth, 0), *(self.value(grow(t)) for t in (module, x, y)), play)
             return out
-        if len(body) == 1 and body[0][0] == "repeat" and all(o[0] in ("move", "line") for o in body[0][1].body):
+        if self.live and len(body) == 1 and body[0][0] == "repeat" and all(o[0] in ("move", "line") for o in body[0][1].body):
             loop = self.loop(body[0], grow)
             if loop:
                 return dict(out, loop=loop, closed=any(o[0] == "close" for o in ops))
@@ -560,7 +560,7 @@ class _Reader:
         else:
             whole = np.linalg.norm(here[-1] - here[0]) < 1e-7 and len(prev) == 1
             steps = self.enough(lambda tt: self._sample(xt, yt, bind, tt), whole)
-            live = True
+            live = self.live
             try:
                 self.m.tree(xt, dict(bind, t=ast.Name("u_"))), self.m.tree(yt, dict(bind, t=ast.Name("u_")))
             except _NotLive:
