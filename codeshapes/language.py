@@ -109,7 +109,7 @@ KEYWORDS = {
     "shell": ("thickness",), "smooth": (), "close": (),
     "bevel": ("width", "segments", "shape", "angle"),
     "at": (), "mirror": (),
-    "scatter": ("on", "seed", "apart", "where", "scale", "spin", "sink", "align"),
+    "scatter": ("on", "seed", "apart", "where", "scale", "spin", "sink", "align", "bend", "toward"),
 }
 
 PART_MODES = ("add", "subtract", "intersect")
@@ -336,7 +336,7 @@ EASES = ("linear", "smooth", "in", "out", "hold")
 # top-level words: what an `animate` or `particles` block ends at
 TOP_WORDS = ("param", "let", "def", "detail", "part", "finish", "animate", "particles")
 PARTICLE_WORDS = ("count", "from", "seed", "life", "burst", "velocity", "speed", "force", "drag", "floor",
-                  "collide", "fluid", "size", "color", "alpha", "glow", "water", "shape", "substeps")
+                  "collide", "fluid", "size", "color", "alpha", "glow", "water", "shape", "tumble", "substeps")
 
 
 def _texts(ops):
@@ -1439,7 +1439,7 @@ def _scatter(solid, positional, named, scope, others, line_no):
             raise ExprError(f"{word} came out as something that isn't a number: check the maths")
         return value
     return solids.scatter(solid, points, normals, each("scale", 1.0), each("spin", 0.0), each("sink", 0.0),
-                          upright=how == "up")
+                          upright=how == "up", bend=each("bend", 0.0), toward=each("toward", 0.0))
 
 
 def _look(word, positional, scope, line_no):
