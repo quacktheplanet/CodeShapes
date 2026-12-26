@@ -682,6 +682,176 @@ def test_a_page_opened_out_of_sight_frames_its_model_when_shown():
         assert dark > 2000, f"opened {name}, the bowl isn't in the picture ({dark} dark pixels)"
 
 
+BLADE = """
+part floor
+  rect 0.4, 0.4
+  extrude 0.002
+part blade
+  profile
+    move -0.002, 0
+    line 0.002, 0
+    line 0.0018, 0.0125
+    line 0.0014, 0.025
+    line 0.0008, 0.0375
+    line 0, 0.05
+    line -0.0008, 0.0375
+    line -0.0014, 0.025
+    line -0.0018, 0.0125
+    close
+  extrude 0.0004 axis y
+  scatter 1 on floor align up%s
+"""
+
+
+def test_a_scattered_copy_bends_over_from_its_foot_and_keeps_its_length():
+    def blade(words):
+        return next(p for p in parse(BLADE % words).build_parts() if p.name == "blade").solid.verts.astype(float)
+    straight = blade("")
+    foot = straight[straight[:, 2] < straight[:, 2].min() + 1e-7].mean(axis=0)
+    assert np.array_equal(blade(" bend 0 toward 70"), straight.astype(np.float32))
+    over = blade(" bend 90") - foot                                  # a quarter circle, toward x
+    tip = over[np.argmax(over[:, 0] + over[:, 2])]
+    assert np.allclose(tip, [0.05 * 2 / np.pi, 0.0002, 0.05 * 2 / np.pi], atol=3e-4)
+    assert np.allclose(over[over[:, 2] < 1e-6], (straight - foot)[(straight - foot)[:, 2] < 1e-6], atol=1e-7)   # the foot stays put
+    north = blade(" bend 90 toward 90") - foot                        # the same bend, turned a quarter round
+    assert np.allclose(north[np.argmax(north[:, 1] + north[:, 2])], [0.0, 0.05 * 2 / np.pi, 0.05 * 2 / np.pi], atol=5e-4)
+    back = blade(" bend -90") - foot
+    assert np.allclose(back[:, 0].min(), -over[:, 0].max(), atol=2.5e-3)
+    barely = blade(" bend 0.002") - foot                              # a bend too small for the arc's maths: a straight lean
+    assert np.allclose(barely, straight - foot, atol=2e-6) and abs(barely[np.argmax(barely[:, 2]), 0] - 0.05 * np.radians(0.002) / 2) < 1e-7
+    # sunk into the ground, the buried part stays straight and the rest still ends up tipped a quarter turn
+    sunk = blade(" bend 90 sink 0.0125") - foot
+    under = sunk[sunk[:, 2] < -1e-6]
+    assert len(under) == 4 and np.abs(under[:, 0]).max() < 0.0021
+    assert abs(sunk[:, 2].max() - 0.0375 * 2 / np.pi) < 3e-4
+
+
+def test_wind_is_a_bend_that_depends_on_the_place_and_the_clock():
+    with open(os.path.join(ROOT, "examples", "meadow.shape"), encoding="utf-8") as fh:
+        shape = parse(fh.read())
+    assert shape.moving() == ["grass"] and shape.clock()[3] == 8.0
+
+    def grass(**values):
+        return next(p for p in shape.build_parts(values) if p.name == "grass").solid.verts.astype(float).reshape(-1, 22, 3)
+    start, end, mid = grass(time=0.0), grass(time=8.0), grass(time=2.9)
+    assert np.array_equal(start, end)                                      # the loop closes
+    calm = grass(wind=0.0, time=2.9)
+
+    def lean(blades):                                                      # how far each tip has gone from over its foot
+        tips, feet = blades[np.arange(len(blades)), blades[:, :, 2].argmax(axis=1)], blades[:, :2].mean(axis=1)
+        return (tips - feet)[:, :2]
+    blown = lean(mid) - lean(calm)
+    heading = np.radians(20.0)
+    downwind = blown @ np.array([np.cos(heading), np.sin(heading)])
+    assert (downwind > 0).mean() > 0.97                                    # every blade bends downwind, none swings back
+    assert downwind.max() > 3 * np.median(downwind) > 0                    # and some are in a gust
+    # the gust moves: where the grass is bent hardest is further downwind a moment later
+    feet = mid[:, :2].mean(axis=1)[:, :2] @ np.array([np.cos(heading), np.sin(heading)])
+
+    def crest(time):
+        d = (lean(grass(time=time)) - lean(calm)) @ np.array([np.cos(heading), np.sin(heading)])
+        hard = d > np.percentile(d, 85)
+        return feet[hard].mean()
+    assert crest(0.5) > crest(0.2) + 0.01
+
+
+def test_tumble_turns_the_part_at_each_particle_and_needs_one():
+    with open(os.path.join(ROOT, "examples", "confetti.shape"), encoding="utf-8") as fh:
+        source = fh.read()
+    shape = parse(source)
+    spec = particles.describe(shape, "confetti")
+    assert spec["shape"] == "flake" and spec["tumble"][0].startswith("0.6 + 2.4 * rand(5)")
+    end = particles.simulate(shape, values={"time": 5.0})
+    assert end["alive"].all() and end["position"][:, 2].max() < 1e-3        # all of it has landed, and is still there
+    assert np.hypot(end["position"][:, 0], end["position"][:, 1]).max() < 0.24   # on the table
+    assert np.linalg.norm(end["velocity"], axis=1).max() < 0.02             # and lying still
+    assert 0.6 <= end["tumble"].min() < end["tumble"].max() <= 3.0
+    high = particles.simulate(shape, values={"time": 1.0})["position"][:, 2]
+    assert 0.2 < high.max() < 0.6
+    bare = source.replace("  shape flake\n", "")
+    with pytest.raises(ShapeError, match="tumble turns the part drawn at each particle"):
+        particles.describe(parse(bare), "confetti")
+    got = _node({"bare": {"source": bare, "values": {}, "when": 0.5}, "whole": {"source": source, "values": {}, "when": 0.5}})
+    assert "tumble turns the part drawn at each particle" in got["bare"].get("error", "") and "error" not in got["whole"]
+
+
+def test_tumbling_pieces_lie_flat_once_they_land():
+    """Pieces that tumble as they fall cover as much of the picture, once landed, as pieces that
+    never turned: none is left standing on edge in the floor."""
+    sync = pytest.importorskip("playwright.sync_api")
+    image = pytest.importorskip("PIL.Image")
+    chrome, three = _chrome(), _local("three", "build/three.min.js")
+    if chrome is None or three is None:
+        pytest.skip("needs Chrome and `npm install --no-save three@0.147.0` next to the tests")
+    source = """
+part table
+  circle 0.4
+  extrude 0.004
+  translate z -0.004
+  color 0.9, 0.9, 0.9
+part flake
+  rect 0.012, 0.006
+  extrude 0.0004
+particles bits
+  count 40
+  burst
+  life 30
+  velocity 1.4 * (rand(1) - 0.5), 1.4 * (rand(2) - 0.5), 1.2
+  force 0, 0, -3
+  drag 2 + 30 * (z < 0.003)
+  floor 0
+  shape flake
+  size 3
+%s  color 1, 0, 0
+animate
+  length 3
+  once
+"""
+    work = tempfile.mkdtemp(prefix="codeshapes_page_")
+    red, problems = {}, []
+    try:
+        def serve(route):
+            rest = route.request.url.split("/npm/", 1)[-1].split("?")[0]
+            package, _, path = rest.partition("/")
+            local = os.path.join(os.path.dirname(three), package.rsplit("@", 1)[0], path)
+            if "cdn.jsdelivr.net" in route.request.url and os.path.isfile(local):
+                return route.fulfill(path=local, content_type="application/javascript", headers={"access-control-allow-origin": "*"})
+            return route.abort()
+        with sync.sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=chrome, headless=True, args=[
+                "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist", "--no-sandbox"])
+            for name, line in (("still", ""), ("tumbling", "  tumble 1 + 2 * rand(3)\n")):
+                html, shot = os.path.join(work, name + ".html"), os.path.join(work, name + ".png")
+                page.shape_page(html, source % line, title=name)
+                tab = browser.new_page(viewport={"width": 1000, "height": 700})
+                tab.on("pageerror", lambda e: problems.append(str(e)))
+                tab.on("console", lambda m: m.type == "error" and "ERR_FAILED" not in m.text and problems.append(m.text))
+                tab.route("https://**/*", serve)
+                tab.goto("file://" + html)
+                tab.wait_for_function("window.shapeStats !== undefined", timeout=60000)
+                tab.mouse.move(650, 300)                         # drag the view round to look straight down
+                tab.mouse.down()
+                tab.mouse.move(650, 690, steps=8)
+                tab.mouse.up()
+                for when in (0.3, 3.0):                          # in the air, then landed
+                    for _ in range(60):
+                        tab.evaluate("(t) => window.shapeTime(t)", when)
+                        if not tab.evaluate("() => window.particleProbe().behind"):
+                            break
+                    tab.wait_for_timeout(200)
+                    tab.screenshot(path=shot, clip={"x": 340, "y": 0, "width": 660, "height": 700})
+                    seen = np.asarray(image.open(shot).convert("RGB")).astype(int)
+                    red[name, when] = int(((seen[..., 0] > seen[..., 1] + 60) & (seen[..., 0] > seen[..., 2] + 60)).sum())
+                tab.close()
+            browser.close()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    assert not problems, problems[:2]
+    assert red["still", 3.0] > 1400, red
+    assert red["tumbling", 0.3] < 0.75 * red["still", 3.0], red         # in the air they are turned every way
+    assert red["tumbling", 3.0] > 0.92 * red["still", 3.0], red         # landed, they lie as flat as the ones that never turned
+
+
 def test_export_takes_a_time():
     shape = parse(WAVE)
     still, later = export.build(shape), export.build(shape, {"time": 1.0})

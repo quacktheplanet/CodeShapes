@@ -714,6 +714,41 @@ part posts
   extrude 0.01 + 0.004 * sin(loop * tau)
   scatter n on floor, ramp align up spin i * 10 + frame scale 1 + 0.5 * nz where 0.5 + 0.5 * sin(x * 40 + time)
 """, [{}, {"n": 200}, {"time": 0.4}])
+SOURCES["scatter: blades that bend in a wind crossing the field"] = ("""
+param n 80 0 400
+param wind 0.7 0 1.5
+param heading 20 -180 180
+def down(x, y) = x * cos(heading * pi / 180) + y * sin(heading * pi / 180)
+def gust(x, y) = 0.5 + 0.5 * sin(tau * (3 * loop - down(x, y) / 0.2))
+part floor
+  rect 0.3, 0.2
+  extrude 0.004
+part ramp
+  profile
+    move 0, 0
+    line 0.1, 0
+    line 0.1, 0.05
+    close
+  extrude 0.1 axis y
+  translate 0.15, -0.05, 0
+part blades
+  profile
+    move -0.002, 0
+    line 0.002, 0
+    line 0.0017, 0.01
+    line 0.0012, 0.02
+    line 0.0005, 0.03
+    line 0, 0.04
+    line -0.0005, 0.03
+    line -0.0012, 0.02
+    line -0.0017, 0.01
+    close
+  extrude 0.0004 axis y
+  scatter n on floor, ramp seed 3 spin 360 * rand scale 0.5 + rand sink 0.004 * rand bend wind * (80 * gust(x, y) - 20) * rand toward heading + 60 * (rand - 0.5)
+animate
+  length 4
+  loop
+""", [{}, {"n": 300, "time": 1.3}, {"wind": 1.5, "heading": -140, "time": 3.1}, {"wind": 0}])
 
 ERRORS = {
     "a gear with no tooth size": "part a\n  gear 18\n  extrude 0.1",

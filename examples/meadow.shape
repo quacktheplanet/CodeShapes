@@ -1,22 +1,32 @@
-# Meadow: grass scattered over a hill, swaying; the hill itself is never rebuilt
-param blades 500 50 3000       # How many blades
-param wind   0.5 0 1.5         # How far they lean
+# Meadow: grass on a hill in a wind that comes in gusts; the hill itself is never rebuilt
+param blades  700 50 3000      # How many blades
+param wind    0.7 0 1.5        # How hard it blows
+param heading 20 -180 180      # Which way it blows (degrees)
 def hill(u, v) = (0.5 * (u - 0.5), 0.5 * (v - 0.5), 0.05 * exp(-((u - 0.5) ** 2 + (v - 0.5) ** 2) * 14))
-def lean(h) = wind * 0.03 * (h / 0.05) ** 2 * sin(loop * tau)
+def half(t) = 0.0016 * (1 - t ** 1.7)                        # a blade's half width, t of the way up it
+# how far downwind a place is, for a wind turned `off` degrees from the heading
+def down(x, y, off) = x * cos((heading + off) * pi / 180) + y * sin((heading + off) * pi / 180)
+# a wave of harder wind crossing the field: `long` metres from crest to crest, passing `beats` times a loop
+def wave(x, y, off, long, beats) = 0.5 + 0.5 * sin(tau * (beats * loop - down(x, y, off) / long))
+# three waves of different sizes, speeds and headings never line up for long, so gusts come unevenly
+def gust(x, y) = (0.45 * wave(x, y, 0, 0.45, 3) + 0.35 * wave(x, y, 25, 0.26, 5) + 0.2 * wave(x, y, -15, 0.7, 2)) ** 2
+def own(x, y) = noise(x * 310, y * 310)                      # a second number of each blade's own
 part ground
   surface hill around 40 along 40 cap no
   color 0.3, 0.24, 0.16
 part grass
   profile
-    move -0.0015 + lean(0), 0
-    line 0.0015 + lean(0), 0
-    line 0.001 + lean(0.025), 0.025
-    line lean(0.05), 0.05
-    line -0.001 + lean(0.025), 0.025
+    move -half(0), 0
+    line half(0), 0
+    repeat k 5
+      line half((k + 1) / 5), 0.05 * (k + 1) / 5
+    repeat k 4
+      line -half((4 - k) / 5), 0.05 * (4 - k) / 5
     close
   extrude 0.0004 axis y
-  scatter blades on ground seed 4 apart 0.004 align up spin 360 * rand scale 0.5 + rand where nz
+  # every blade bends downwind, never back past upright: further in a gust, and trembling at a rate of its own
+  scatter blades on ground seed 4 apart 0.004 align up spin 360 * rand scale 0.5 + rand where nz bend 5 + wind * ((10 + 60 * gust(x, y)) * (0.7 + 0.6 * rand) + (1.5 + 6 * gust(x, y)) * sin(tau * ((22 + floor(9 * own(x, y))) * loop + rand))) toward heading + 50 * (own(x, y) - 0.5) + 14 * sin(tau * (4 * loop - down(x, y, 90) / 0.3))
   color 0.25, 0.55, 0.2
 animate
-  length 3
+  length 8
   loop

@@ -103,7 +103,8 @@ def describe(shape, name=None):
     out = {"name": title, "line": top, "count": one("count"), "seed": one("seed"), "life": one("life"),
            "size": one("size"), "alpha": one("alpha"), "substeps": one("substeps"), "drag": one("drag"),
            "glow": "glow" in said, "source": [], "burst": None, "velocity": None, "floor": None,
-           "collide": None, "shape": None, "has_drag": "drag" in said, "fluid": None, "water": "water" in said}
+           "collide": None, "shape": None, "tumble": None, "has_drag": "drag" in said, "fluid": None,
+           "water": "water" in said}
     if "water" in said and said["water"][0].strip():
         _fail(said["water"][1], "`water` takes nothing after it")
     if "fluid" in said:
@@ -155,6 +156,10 @@ def describe(shape, name=None):
         if len(names) != 1:
             _fail(line_no, "shape takes the part to draw at each particle: `shape ember`")
         out["shape"] = names[0]
+    if "tumble" in said:
+        if "shape" not in said:
+            _fail(said["tumble"][1], "tumble turns the part drawn at each particle, so it needs a `shape` line too")
+        out["tumble"] = one("tumble")
     return out
 
 
@@ -595,7 +600,8 @@ class System:
         return {"position": p, "velocity": v, "age": age, "life": self.life.copy(), "alive": alive,
                 "size": self._each(self.spec["size"], names), "alpha": self._each(self.spec["alpha"], names),
                 "color": color, "i": self.i.copy(), "time": when, "name": self.spec["name"],
-                "glow": self.spec["glow"], "shape": self.spec["shape"], "water": self.spec["water"]}
+                "glow": self.spec["glow"], "shape": self.spec["shape"], "water": self.spec["water"],
+                "tumble": self._each(self.spec["tumble"], names) if self.spec["tumble"] else None}
 
 
 def simulate(shape, name=None, values=None):

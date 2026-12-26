@@ -117,10 +117,10 @@ down, and five that move (the last five rows). Each is 15 to 40 lines.
 | `stone.shape` | `displace` by noise, fading by `distance` to another part, then `relax … keep size` |
 | `cloth.shape` | `drape`: a sheet laid over a ball |
 | `pulse.shape` | time: a vessel that breathes on `loop`, with one slider moved by `key`s |
-| `meadow.shape` | `scatter`: grass spread over a hill, swaying; the hill is built once |
+| `meadow.shape` | `scatter`: grass over a hill, bending in gusts that cross the field; the hill is built once |
 | `fountain.shape` | `particles` as a liquid: water that pools in a bowl, fills it, and is drawn as a surface |
 | `sparkler.shape` | particles that are plain maths of their age: no stepping, a perfect loop |
-| `confetti.shape` | a `burst`, with a small part drawn at every particle |
+| `confetti.shape` | a `burst`, with a small part drawn at every particle, tumbling, that lands and stays |
 
 `python tools/build_playground.py` puts them all on one page.
 

@@ -1,6 +1,11 @@
-# Confetti: a popper that goes off once; every piece is a little part of its own
+# Confetti: a popper that goes off once on a table; every piece is a little part of its own
 param pieces 900 100 6000      # How many pieces
-param bang   1.1 0.4 2         # How hard it goes off
+param bang   1 0.4 1.6         # How hard it goes off
+part table
+  circle 0.24
+  extrude 0.004
+  translate z -0.004
+  color 0.2, 0.22, 0.28
 part tube
   profile
     move 0.012, 0
@@ -9,7 +14,7 @@ part tube
   revolve
   color 0.85, 0.2, 0.3
 part mouth
-  circle 0.02
+  circle 0.018
   extrude 0.002
   translate z 0.088
   color 0.2, 0.2, 0.22
@@ -19,15 +24,18 @@ part flake
 particles confetti
   count pieces
   from mouth
-  burst at 0.4 + 0.15 * rand(9)
-  life 2.2 + rand
-  velocity bang * 0.45 * (rand(1) - 0.5), bang * 0.45 * (rand(2) - 0.5), bang * (0.7 + 0.6 * rand(3))
-  force 0.25 * sin(time * 3 + i), 0.25 * cos(time * 2.3 + i * 1.7), -1.6
-  drag 1.4
-  floor 0 bounce 0.1
+  burst at 0.4 + 0.1 * rand(9)
+  life 20                                  # longer than the animation: what lands stays where it lies
+  # thrown up in a cone: each piece at its own speed, and out to the side by some part of that
+  velocity bang * (0.9 + 1.2 * rand(3)) * 0.38 * sqrt(rand(1)) * cos(tau * rand(2)), bang * (0.9 + 1.2 * rand(3)) * 0.38 * sqrt(rand(1)) * sin(tau * rand(2)), bang * (0.9 + 1.2 * rand(3))
+  # paper is nearly all air drag: a weak pull down, and a sideways flutter of its own while it is in the air
+  force (z > 0.004) * 0.5 * sin(time * 5 + i), (z > 0.004) * 0.5 * cos(time * 4.1 + i * 1.7), -0.9
+  drag 4 + 25 * (z < 0.004)                # and it stops where it lands instead of sliding
+  floor 0 bounce 0.05
   shape flake
+  tumble 0.6 + 2.4 * rand(5)               # turns a second, each piece its own
   size 1 + rand(4)
-  color 0.5 + 0.5 * sin(i * 2.4), 0.5 + 0.5 * sin(i * 2.4 + 2.1), 0.5 + 0.5 * sin(i * 2.4 + 4.2)
+  color 0.55 + 0.45 * sin(i * 2.4), 0.55 + 0.45 * sin(i * 2.4 + 2.1), 0.55 + 0.45 * sin(i * 2.4 + 4.2)
 animate
-  length 4
+  length 5
   once
