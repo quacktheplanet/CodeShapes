@@ -1834,7 +1834,8 @@ function frameOn(n, upright) {
   tx = [tx[0] / len, tx[1] / len, tx[2] / len];
   return [tx, [n[1] * tx[2] - n[2] * tx[1], n[2] * tx[0] - n[0] * tx[2], n[0] * tx[1] - n[1] * tx[0]], n];
 }
-function scatter(solid, points, normals, order, scale, spin, sink, upright) {
+const BEND_FLAT = 1e-4;   // a bend under this many radians is worked out as a straight lean
+function scatter(solid, points, normals, order, scale, spin, sink, upright, bend = 0, toward = 0) {
   const count = order.length, each = solid.faceCount;
   if (count * Math.max(each, 1) > MAX_FACES) throw new ExprError(`${count} copies would be about ${count * each} faces`);
   const v = solid.verts, nv = v.length / 3, copies = [];
@@ -1842,9 +1843,19 @@ function scatter(solid, points, normals, order, scale, spin, sink, upright) {
   order.forEach((k, j) => {
     const [tx, ty, tz] = frameOn([normals[3 * k], normals[3 * k + 1], normals[3 * k + 2]], upright);
     const turn = at(spin, j) * Math.PI / 180, c = Math.cos(turn), s = Math.sin(turn), size = at(scale, j), down = at(sink, j);
+    const over = at(bend, j) * Math.PI / 180, heading = at(toward, j) * Math.PI / 180, hc = Math.cos(heading), hs = Math.sin(heading);
+    let top = -Infinity;
+    for (let i = 0; i < nv; i++) top = Math.max(top, v[3 * i + 2] * size - down);
+    const curved = over !== 0 && top > 0;      // each copy curves over from its foot, keeping its length
     const out = new Float64Array(v.length);
     for (let i = 0; i < nv; i++) {
-      const lx = (v[3 * i] * c - v[3 * i + 1] * s) * size, ly = (v[3 * i] * s + v[3 * i + 1] * c) * size, lz = v[3 * i + 2] * size - down;
+      let lx = (v[3 * i] * c - v[3 * i + 1] * s) * size, ly = (v[3 * i] * s + v[3 * i + 1] * c) * size, lz = v[3 * i + 2] * size - down;
+      if (curved) {
+        const along = lx * hc + ly * hs, across = ly * hc - lx * hs, run = Math.max(lz, 0), tip = over * run / top, flat = Math.abs(tip) < BEND_FLAT;
+        const reach = (flat ? run * tip * 0.5 : run * (1 - Math.cos(tip)) / tip) + along * Math.cos(tip);
+        lz = (flat ? run : run * Math.sin(tip) / tip) - along * Math.sin(tip) + Math.min(lz, 0);
+        lx = reach * hc - across * hs; ly = reach * hs + across * hc;
+      }
       for (let d = 0; d < 3; d++) out[3 * i + d] = points[3 * k + d] + lx * tx[d] + ly * ty[d] + lz * tz[d];
     }
     copies.push(new Solid(out, solid.quads, solid.tris, solid.ngons, solid.tags));
@@ -1889,7 +1900,7 @@ function scatterSolid(solid, pos, named, scope, others, line) {
     if (isArr(value) ? value.some((x) => !isFinite(x)) : !isFinite(value)) throw new ExprError(`${word} came out as something that isn't a number: check the maths`);
     return value;
   };
-  return scatter(solid, points, normals, order, each("scale", 1), each("spin", 0), each("sink", 0), how === "up");
+  return scatter(solid, points, normals, order, each("scale", 1), each("spin", 0), each("sink", 0), how === "up", each("bend", 0), each("toward", 0));
 }
 function mirror(solid, axes) {
   let out = [solid];
@@ -1913,7 +1924,7 @@ const KEYWORDS = {
   translate: ["x", "y", "z"], rotate: ["x", "y", "z"], scale: ["x", "y", "z"],
   array: ["count", "around", "x", "y", "z"], shell: ["thickness"], smooth: [], close: [],
   bevel: ["width", "segments", "shape", "angle"], at: [], mirror: [],
-  scatter: ["on", "seed", "apart", "where", "scale", "spin", "sink", "align"],
+  scatter: ["on", "seed", "apart", "where", "scale", "spin", "sink", "align", "bend", "toward"],
 };
 const PART_MODES = ["add", "subtract", "intersect"];
 const OUTLINE_WORDS = ["rect", "circle", "gear"];      // a whole closed profile in one line
@@ -2757,7 +2768,7 @@ function parse(source) {
 // shader that writes the next state) and `draw` (what a vertex shader needs to place and
 // colour a particle). The page (page.py) runs them; tests/test_particles.py runs them against
 // the numpy reference.
-const PARTICLE_WORDS = ["count", "from", "seed", "life", "burst", "velocity", "speed", "force", "drag", "floor", "collide", "fluid", "size", "color", "alpha", "glow", "water", "shape", "substeps"];
+const PARTICLE_WORDS = ["count", "from", "seed", "life", "burst", "velocity", "speed", "force", "drag", "floor", "collide", "fluid", "size", "color", "alpha", "glow", "water", "shape", "tumble", "substeps"];
 const P_DEFAULTS = { life: "1", size: "0.004", alpha: "1", seed: "0", substeps: "2", drag: "0" };
 const P_MAX = 2000000, EMIT_MIN = 1024, EMIT_MAX = 65536, EMIT_ROW = 256, GRID = 32, HOPS = 12, NEVER = -1.0e9;
 const FLUID_MAX = 64, WET = 0.5, ROUNDS = 30, EASE = 0.3;        // particles.py says what each is
@@ -2793,7 +2804,7 @@ function describeParticles(shape, name) {
   if (!said.count) fail(top, `particles '${title}' need a \`count\`: how many there are`);
   const out = { name: title, line: top, count: one("count"), seed: one("seed"), life: one("life"), size: one("size"), alpha: one("alpha"),
     substeps: one("substeps"), drag: one("drag"), glow: !!said.glow, source: [], burst: null, velocity: null, floor: null, collide: null,
-    shape: null, hasDrag: !!said.drag, fluid: null, water: !!said.water };
+    shape: null, tumble: null, hasDrag: !!said.drag, fluid: null, water: !!said.water };
   if (said.water && said.water[0].trim()) fail(said.water[1], "`water` takes nothing after it");
   if (said.fluid) {
     const [pos, named] = splitArgs(said.fluid[0], ["sticky"]);
@@ -2831,6 +2842,10 @@ function describeParticles(shape, name) {
     const names = namedParts(said.shape[0], said.shape[1], "shape");
     if (names.length !== 1) fail(said.shape[1], "shape takes the part to draw at each particle: `shape ember`");
     out.shape = names[0];
+  }
+  if (said.tumble) {
+    if (!said.shape) fail(said.tumble[1], "tumble turns the part drawn at each particle, so it needs a `shape` line too");
+    out.tumble = one("tumble");
   }
   return out;
 }
@@ -3063,7 +3078,7 @@ function particleProgram(shape, name, values) {
   const drag = g(spec.drag[0], spec.drag[1]);
   const bounce = spec.collide ? g(spec.collide[1], spec.collide[2]) : "0.0";
   const floorAt = spec.floor ? g(spec.floor[0], spec.floor[2]) : "0.0", floorBounce = spec.floor ? g(spec.floor[1], spec.floor[2]) : "0.0";
-  const size = g(spec.size[0], spec.size[1]), alpha = g(spec.alpha[0], spec.alpha[1]);
+  const size = g(spec.size[0], spec.size[1]), alpha = g(spec.alpha[0], spec.alpha[1]), tumble = spec.tumble ? g(spec.tumble[0], spec.tumble[1]) : "0.0";
   const color = spec.color[0].map((t) => g(t, spec.color[1]));
   if (burst) env.used.add("time");
   // the run-in: long enough that every particle has been born once before time 0
@@ -3109,6 +3124,7 @@ float csFloorBounce() { return ${floorBounce}; }
 float csSize() { return ${size}; }
 vec3 csColor() { return vec3(${color.join(", ")}); }
 float csAlpha() { return ${alpha}; }
+float csTumble() { return ${tumble}; }
 struct CsLife { float age; float lap; bool alive; float life; };
 void csSet(int i) { cs_i = i; cs_rand = csRandOf(i, 0.0); cs_P = vec3(0.0); cs_V = vec3(0.0); cs_N = vec3(0.0, 0.0, 1.0); cs_age = 0.0; cs_life = 1.0; }
 CsLife csTimetable() {
@@ -3389,7 +3405,7 @@ uniform highp sampler2D tPos, tVel;
 uniform int uRow;
 uniform float uAhead;
 #endif
-vec3 cs_at, cs_going, cs_tint; float cs_size, cs_alpha; bool cs_show;
+vec3 cs_at, cs_going, cs_tint; float cs_size, cs_alpha, cs_turns; bool cs_show;
 void csParticle(int i) {
   csSet(i);
   CsLife L = csTimetable();
@@ -3408,7 +3424,7 @@ void csParticle(int i) {
   cs_show = L.alive && A.w == L.lap;
 #endif
   cs_P = cs_at; cs_V = cs_going; cs_N = n0; cs_age = L.age;
-  cs_size = csSize(); cs_tint = csColor(); cs_alpha = csAlpha();
+  cs_size = csSize(); cs_tint = csColor(); cs_alpha = csAlpha(); cs_turns = csTumble();
   if (i >= CS_COUNT) cs_show = false;
 }
 `;
@@ -3426,7 +3442,7 @@ void main() {
   oB = vec4(cs_tint, cs_size);
 }
 `;
-  return { name: spec.name, spec, count, seed, burst, pure, loop, length, mode, fps, rate, dt, lead, start: -lead * dt, glow: spec.glow, shape: spec.shape, probe,
+  return { name: spec.name, spec, count, seed, burst, pure, loop, length, mode, fps, rate, dt, lead, start: -lead * dt, glow: spec.glow, shape: spec.shape, tumble: !!spec.tumble, probe,
     source: spec.source, collide: spec.collide ? spec.collide[0] : null, uniforms, row: Math.max(1, Math.ceil(Math.sqrt(count))),
     emitCount: spec.source.length ? Math.min(EMIT_MAX, Math.max(EMIT_MIN, count)) : 1, emitRow: EMIT_ROW, grid: GRID, never: NEVER,
     sourceMoves: spec.source.some((n) => moving.includes(n)), collideMoves: !!spec.collide && moving.includes(spec.collide[0]),

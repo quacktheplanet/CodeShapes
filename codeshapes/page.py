@@ -50,10 +50,14 @@ def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.7
         parts = shape.build_parts()
     except ExprError as exc:
         raise PageError(f"the shape does not build: {exc}") from None
-    if not examples:                                # one shape: start with the colours it asks for
+    given = dict(colors or {})
+
+    def painted(built):                             # each part starts with the colour it asks for
         from . import export
-        said = {p.name: export._look_at(p, "color", np.zeros((1, 3))) for p in parts}
-        colors = {**{k: v[0].tolist() for k, v in said.items() if v is not None}, **(colors or {})}
+        said = {p.name: export._look_at(p, "color", np.zeros((1, 3))) for p in built}
+        return {**{k: [float(c) for c in v[0]] for k, v in said.items() if v is not None},
+                **{k: [float(c) for c in v] for k, v in given.items()}}
+    colors = painted(parts)
     cutting = any(p.mode != "add" for p in parts) or any(p.bevel for p in parts) \
         or bool(shape.finish_options().get("bevels"))
     notes = []
@@ -65,13 +69,13 @@ def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.7
             "roughness": float(roughness), "metalness": float(metalness), "notes": notes,
             "csg": cutting, "manifold": manifold_url}
     if examples:
-        data["examples"] = [{"title": title, "subtitle": subtitle, "source": source}]
+        data["examples"] = [{"title": title, "subtitle": subtitle, "source": source, "colors": colors}]
         for ex_title, ex_sub, ex_source in examples:
             try:
-                parse(ex_source).build_parts()
+                built = parse(ex_source).build_parts()
             except ExprError as exc:
                 raise PageError(f"the example {ex_title!r} does not build: {exc}") from None
-            data["examples"].append({"title": ex_title, "subtitle": ex_sub, "source": ex_source})
+            data["examples"].append({"title": ex_title, "subtitle": ex_sub, "source": ex_source, "colors": painted(built)})
     with open(os.path.join(os.path.dirname(__file__), "shapes.js"), encoding="utf-8") as fh:
         engine = fh.read()
     payload = json.dumps(data, separators=(",", ":")).replace("</", "<\\/")
@@ -448,6 +452,8 @@ if (examples.length > 1) {
     document.getElementById("title").textContent = ex.title;
     document.getElementById("subtitle").textContent = ex.subtitle || "";
     editor.value = ex.source.trim(); errBox.textContent = "";
+    data.colors = ex.colors || {};                // each model's parts in their own colours
+    for (const name of Object.keys(materials)) { materials[name].dispose(); delete materials[name]; }
     useSource(ex.source, true);
   });
 }
@@ -546,17 +552,43 @@ void main() {
 }`;
 const INSTANCE_FN = `
 varying vec3 csTint;
+uniform float uTumble, uReach, uLie, uLift;
 mat3 cs_turn; float cs_scale; vec3 cs_place;
+mat3 csAbout(vec3 a, float t) {              // a turn of t about the axis a
+  float c = cos(t), s = sin(t), k = 1.0 - c;
+  return mat3(a.x * a.x * k + c, a.y * a.x * k + a.z * s, a.z * a.x * k - a.y * s,
+              a.x * a.y * k - a.z * s, a.y * a.y * k + c, a.z * a.y * k + a.x * s,
+              a.x * a.z * k + a.y * s, a.y * a.z * k - a.x * s, a.z * a.z * k + c);
+}
 void csInstance() {
   csParticle(gl_InstanceID);
   cs_scale = cs_show ? cs_size : 0.0;
   cs_place = vec3(cs_at.x, cs_at.z, -cs_at.y);
-  vec3 d = vec3(cs_going.x, cs_going.z, -cs_going.y);
-  float fast = length(d);
   cs_turn = mat3(1.0);
-  if (fast > 1e-6) {
-    d /= fast;                               // the part's own up, along the way it is going
-    if (d.y < 0.999) { vec3 X = normalize(cross(abs(d.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), d)); cs_turn = mat3(X, d, cross(X, d)); }
+  if (uTumble > 0.5) {                       // turning over and over about an axis of its own
+    vec3 axis = vec3(csRandOf(gl_InstanceID, 201.0), csRandOf(gl_InstanceID, 202.0), csRandOf(gl_InstanceID, 203.0)) * 2.0 - 1.0;
+    axis = dot(axis, axis) > 1e-6 ? normalize(axis) : vec3(1.0, 0.0, 0.0);
+    cs_turn = csAbout(axis, 6.283185307 * (cs_turns * cs_age + csRandOf(gl_InstanceID, 204.0)));
+    if (uLie > 0.5) {                        // it can't stand on edge in the floor: it lies down as it lands
+      float lie = 1.0 - smoothstep(0.15, 1.0, (cs_at.z - csFloorAt()) / max(uReach * cs_size, 1e-9));
+      if (lie > 0.0) {
+        float yaw = 6.283185307 * csRandOf(gl_InstanceID, 205.0);
+        vec3 lying = vec3(cos(yaw), 0.0, -sin(yaw));
+        vec3 Y = normalize(mix(cs_turn[1], vec3(0.0, cs_turn[1].y < 0.0 ? -1.0 : 1.0, 0.0), lie));
+        vec3 X = mix(cs_turn[0], lying, lie);
+        X -= Y * dot(X, Y);
+        X = dot(X, X) > 1e-8 ? normalize(X) : normalize(lying - Y * dot(lying, Y));
+        if (cs_turn[1].y < 0.0) cs_place.y += lie * uLift * cs_scale;      // lying on its other face, it still rests on the floor, not in it
+        cs_turn = mat3(X, Y, cross(X, Y));
+      }
+    }
+  } else {
+    vec3 d = vec3(cs_going.x, cs_going.z, -cs_going.y);
+    float fast = length(d);
+    if (fast > 1e-6) {
+      d /= fast;                             // the part's own up, along the way it is going
+      if (d.y < 0.999) { vec3 X = normalize(cross(abs(d.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), d)); cs_turn = mat3(X, d, cross(X, d)); }
+    }
   }
   csTint = cs_tint;
 }`;
@@ -733,7 +765,7 @@ function syncParticles(parts) {
     let sys = systems.get(name);
     if (!sys || sys.made !== made) {
       if (sys) dropSystem(sys);
-      const u = { uWhen: { value: 0 }, uStart: { value: pr.start }, uLap: { value: 0 }, tEmitP: { value: null }, tEmitN: { value: null }, uEmitCount: { value: pr.emitCount },
+      const u = { uTumble: { value: 0 }, uReach: { value: 0 }, uLie: { value: 0 }, uLift: { value: 0 }, uWhen: { value: 0 }, uStart: { value: pr.start }, uLap: { value: 0 }, tEmitP: { value: null }, tEmitN: { value: null }, uEmitCount: { value: pr.emitCount },
         tPos: { value: null }, tVel: { value: null }, uRow: { value: pr.row }, uDt: { value: pr.dt }, uReset: { value: 0 }, tGrid: { value: null },
         uGridLow: { value: new THREE.Vector3() }, uGridCell: { value: new THREE.Vector3(1, 1, 1) }, uGridReach: { value: 1 }, uAhead: { value: 0 }, uPx: { value: 1 }, uGlow: { value: pr.glow ? 1 : 0 }, uProbeRow: { value: pr.row },
         uBoxLow: { value: new THREE.Vector3() }, tWall: { value: null }, tTally: { value: null }, tWant: { value: null }, tHeld: { value: null }, tGive: { value: null } };
@@ -827,7 +859,15 @@ function syncParticles(parts) {
     }
     if (pr.shape) {
       hiddenParts.add(pr.shape);
-      if (sys.drawn !== by.get(pr.shape)) { sys.object.geometry.dispose(); sys.object.geometry = geometry(by.get(pr.shape)); sys.drawn = by.get(pr.shape); }
+      if (sys.drawn !== by.get(pr.shape)) {
+        sys.object.geometry.dispose(); sys.object.geometry = geometry(by.get(pr.shape)); sys.drawn = by.get(pr.shape);
+        const at = sys.object.geometry.getAttribute("position"); let far = 0, low = Infinity, high = -Infinity;
+        for (let k = 0; k < at.count; k++) {       // how far the part reaches from its own middle, and how far below and above it
+          far = Math.max(far, Math.hypot(at.getX(k), at.getY(k), at.getZ(k))); low = Math.min(low, at.getY(k)); high = Math.max(high, at.getY(k));
+        }
+        sys.reach = far; sys.lift = at.count ? low + high : 0;
+      }
+      sys.u.uReach.value = sys.reach || 0; sys.u.uLift.value = sys.lift || 0; sys.u.uTumble.value = pr.tumble ? 1 : 0; sys.u.uLie.value = pr.tumble && pr.floor !== null ? 1 : 0;
     }
   }
 }

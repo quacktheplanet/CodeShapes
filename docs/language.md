@@ -216,11 +216,27 @@ puts them in the same places, and raising n keeps the ones already there.
 | `spin maths` | degrees each copy is turned about its own up |
 | `sink maths` | how far each copy is pushed into the surface |
 | `align normal` / `align up` | each copy's own z stands along the surface (the default), or stays upright |
+| `bend maths` | each copy curves over from its foot until its top has tipped that many degrees. It keeps its length, so give it points along its height to curve at (a straight-sided extrude has only two ends, and just leans) |
+| `toward maths` | the way it bends: degrees round its up, from x (the world's x with `align up`). 0 if you don't say |
 
-The maths after `where`, `scale`, `spin` and `sink` can use the place itself: `x y z`, the
+The maths after `where`, `scale`, `spin`, `sink`, `bend` and `toward` can use the place itself: `x y z`, the
 surface's direction there `nx ny nz`, the place's number `i`, and `rand`, a number from 0 to 1
 of its own. Copies are real geometry, like `array` and `at`: they can cut, be cut and be
 bevelled. A scatter that uses `time` moves; one that doesn't is built once.
+
+**Wind.** `bend` and `toward` are what make a field move like one. Every blade bends the same
+way, further where a gust is passing, and a gust is a wave that depends on where the blade is
+and on the clock, so it crosses the field:
+
+```
+def down(x, y) = x * cos(heading * pi / 180) + y * sin(heading * pi / 180)     # how far downwind a place is
+def gust(x, y) = 0.5 + 0.5 * sin(tau * (3 * loop - down(x, y) / 0.45))          # crests 0.45 apart, 3 passing each loop
+  scatter 700 on ground align up bend 10 + 50 * gust(x, y) * (0.7 + 0.6 * rand) toward heading
+```
+
+A whole number of crests has to pass in a loop for the loop to close. `examples/meadow.shape`
+adds two more waves of other sizes and headings, so the gusts come unevenly, and a small
+tremble at each blade's own rate.
 
 ## Particles
 
@@ -261,6 +277,7 @@ to Python as arrays.
 | `glow` | drawn as light that adds up (sparks, fire) rather than as dots |
 | `water` | drawn as one smooth surface that mirrors the sky and catches the sun, tinted by `color`; give it a `size` near twice the `fluid` spacing so neighbours run together |
 | `shape part` | draw that part at every particle, its up along the way the particle is going; `size` is then how many times the part's own size (1 if you don't say). The part itself isn't drawn |
+| `tumble maths` | with `shape`: each piece turns over and over, that many turns a second, about an axis of its own, instead of pointing the way it goes. Where there is a `floor` it lies down flat as it lands. The turn is the rate times the piece's age, so keep the rate to `rand`, `i` and the sliders |
 | `seed s` · `substeps n` | a different set of random numbers · steps to each frame (2) |
 
 **The maths** can use the sliders, the clock, and the particle's own numbers: where it is

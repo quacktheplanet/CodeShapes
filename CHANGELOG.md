@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.15.0 (December 2026)
+
+Wind, and pieces that tumble.
+
+- **`scatter … bend … toward …`.** Each copy can curve over from its foot, by its own amount
+  and in its own direction, keeping its length. With maths of the place and the clock that is
+  wind: every blade bends downwind, further where a gust is passing.
+- **`tumble`** in a particles block turns the part drawn at each particle over and over at a
+  rate of its own, and lays it flat as it lands on the `floor`.
+- **The meadow has wind.** It used to swing every blade on the same beat, each in its own
+  random direction. Now gusts cross the field: three waves of different sizes, speeds and
+  headings, and a tremble at each blade's own rate, over an 8 second loop.
+- **The confetti works.** It flew out of view, the pieces stood on edge and slid about once
+  down, and they vanished at the end. It now goes up in a cone over a table, flutters down
+  tumbling, lies flat where it lands and stays.
+- **Fixed: a page with several models ignored their `color` lines.** Each model's parts now have the
+  colours its own `color` lines ask for.
+
 ## 0.14.0 (December 2026)
 
 Shapes move. Time, scatter and particles, in the package and the browser build alike.

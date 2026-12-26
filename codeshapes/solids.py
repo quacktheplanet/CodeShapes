@@ -2178,6 +2178,9 @@ def thinned(points, apart):
     return keep
 
 
+BEND_FLAT = 1e-4          # a bend under this many radians is worked out as a straight lean
+
+
 def frames_on(normals, upright=False):
     """For each normal, the two directions across the surface that go with it (x across, y
     across), so a copy's own z can stand along the normal. A copy on level ground keeps its
@@ -2196,26 +2199,42 @@ def frames_on(normals, upright=False):
     return tx, ty, n
 
 
-def scatter(solid, points, normals, scale=1.0, spin=0.0, sink=0.0, upright=False):
+def scatter(solid, points, normals, scale=1.0, spin=0.0, sink=0.0, upright=False, bend=0.0, toward=0.0):
     """A copy of `solid` at each point: its own z along the surface normal there (or the
     world's, `upright`), scaled, turned `spin` degrees about that axis, and pushed `sink` into
-    the surface. `scale`, `spin` and `sink` are one number or one for each point."""
+    the surface. With `bend`, each copy curves over from its foot until its top has tipped
+    that many degrees, `toward` a heading (degrees round the copy's up, from its frame's x:
+    the world's x when upright); it keeps its length, and what is sunk below the surface
+    stays straight. Each of these is one number or one for each point."""
     count = len(points)
     each = len(solid.faces) + len(solid.tris) + len(solid.ngons)
     if count * max(each, 1) > MAX_FACES:
         raise ExprError(f"{count} copies would be about {count * each:,} faces")
     if not count:
         return Solid(np.zeros((0, 3), np.float32), np.zeros((0, 4), np.int32))
-    scale, spin, sink = (np.broadcast_to(np.asarray(v, np.float64), (count,)) for v in (scale, spin, sink))
+    scale, spin, sink, bend, toward = (np.broadcast_to(np.asarray(v, np.float64), (count,))
+                                       for v in (scale, spin, sink, bend, toward))
     tx, ty, tz = frames_on(normals, upright)
     v = solid.verts.astype(np.float64)
     turn = np.radians(spin)
     c, s = np.cos(turn), np.sin(turn)
+    over, heading = np.radians(bend), np.radians(toward)
+    hc, hs = np.cos(heading), np.sin(heading)
     copies = []
     for k in range(count):
         lx = (v[:, 0] * c[k] - v[:, 1] * s[k]) * scale[k]
         ly = (v[:, 0] * s[k] + v[:, 1] * c[k]) * scale[k]
         lz = v[:, 2] * scale[k] - sink[k]
+        top = lz.max() if len(lz) else 0.0
+        if over[k] != 0.0 and top > 0.0:
+            along, across = lx * hc[k] + ly * hs[k], ly * hc[k] - lx * hs[k]
+            run = np.maximum(lz, 0.0)                       # how far up the copy, along its length
+            tip = over[k] * run / top                       # how far it has tipped by there
+            flat = np.abs(tip) < BEND_FLAT
+            safe = np.where(flat, 1.0, tip)
+            out = np.where(flat, run * tip * 0.5, run * (1.0 - np.cos(tip)) / safe) + along * np.cos(tip)
+            lz = np.where(flat, run, run * np.sin(tip) / safe) - along * np.sin(tip) + np.minimum(lz, 0.0)
+            lx, ly = out * hc[k] - across * hs[k], out * hs[k] + across * hc[k]
         copies.append(solid.copy(points[k] + lx[:, None] * tx[k] + ly[:, None] * ty[k] + lz[:, None] * tz[k]))
     return join(copies)
 
