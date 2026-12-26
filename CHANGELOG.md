@@ -2,7 +2,7 @@
 
 ## 0.15.0 (December 2026)
 
-Wind, and pieces that tumble.
+Wind, pieces that tumble, and exact CAD: a shape as a true solid, in a STEP file.
 
 - **`scatter … bend … toward …`.** Each copy can curve over from its foot, by its own amount
   and in its own direction, keeping its length. With maths of the place and the clock that is
@@ -17,6 +17,21 @@ Wind, and pieces that tumble.
   tumbling, lies flat where it lands and stays.
 - **Fixed: a page with several models ignored their `color` lines.** Each model's parts now have the
   colours its own `color` lines ask for.
+- **STEP files.** `codeshapes build knob.shape -o knob.step` writes an exact solid in millimetres:
+  holes are cylinders, turned walls are cones and tori, rounds are true fillets, splines are kept
+  exactly and gear teeth are smooth involutes. It uses OpenCascade through CadQuery, an optional
+  extra (`pip install "codeshapes[cad]"`). From Python, `step.solid(source)` gives a CadQuery object.
+- **It checks itself.** Each solid is measured against the mesh of the same shape, and a note says
+  so if their volumes are more than 0.3% apart. (It allows 2% with a gear, whose mesh teeth are
+  straight-sided, and 0.9% where a round beside a curve only fits a coarse mesh.)
+- **What converts.** Of the 11 examples from before shapes could move, 9 come out as one valid
+  solid within 0.3% of the mesh. `cloth` and `stone` can't: `drape` and `displace` move the skin of
+  a mesh. Of the five newer ones, `pulse` and `sparkler` convert; `meadow` (`scatter`), `confetti`
+  (`shell`) and `fountain` (an open bowl) don't yet. Surfaces that close to a point, sweeps of any
+  outline, and moves after copies work here, though not in the Partdown export.
+- The reading that both CAD exports share moved out of `partdown.py` into `cad.py`. What the
+  Partdown export writes didn't change by a letter. `PartdownError` is now also called `CadError`.
+- Fixed: `--time` and `--frame` were ignored when writing a `.part`.
 
 ## 0.14.0 (December 2026)
 

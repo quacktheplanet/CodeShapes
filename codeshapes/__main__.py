@@ -1,7 +1,8 @@
 """The command line.
 
     codeshapes build knob.shape -o knob.stl --set dia=0.04      (.stl, .obj or .glb)
-    codeshapes build knob.shape -o knob.part                    (CAD export)
+    codeshapes build knob.shape -o knob.step                    (exact CAD, needs CadQuery)
+    codeshapes build knob.shape -o knob.part                    (CAD export as text)
     codeshapes build stone.shape -o stone.glb --bake 2048       (displace as a normal map)
     codeshapes build wave.shape -o wave.glb --frames            (the whole animation, in one file)
     codeshapes build wave.shape -o out/wave_###.obj --frames 0 48   (a file for each frame)
@@ -19,7 +20,7 @@ import os
 import re
 import sys
 
-from . import export, page, partdown, particles, report
+from . import export, page, partdown, particles, report, step
 from .expr import ExprError
 from .language import parse
 
@@ -121,10 +122,16 @@ def cmd_build(args):
         return cmd_frames(args, shape, out)
     if out.lower().endswith(".ply"):
         return write_particles(shape, args, out, moment(shape, args))
-    if out.lower().endswith(".part"):
+    kind = os.path.splitext(out)[1].lower()
+    if kind in (".part", ".step", ".stp"):
         if args.bake or args.occlusion or args.scale or args.uv != "atlas":
-            raise ExprError("a .part file is solid CAD in millimetres: --bake, --occlusion, --scale and --uv are for meshes")
-        text, notes = partdown.convert(source, slider_values(shape, args.set), _title)
+            raise ExprError(f"a {kind} file is solid CAD in millimetres: --bake, --occlusion, --scale and --uv are for meshes")
+        if kind != ".part":
+            for note in step.write(source, out, moment(shape, args), _title):
+                print(f"note: {note}")
+            print(f"wrote {out} (exact solid, mm)")
+            return
+        text, notes = partdown.convert(source, moment(shape, args), _title)
         with open(out, "w", encoding="utf-8") as fh:
             fh.write(text)
         for note in notes:
@@ -227,9 +234,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="codeshapes", description="Build 3D models from Code Shapes text.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    b = sub.add_parser("build", help="build a shape and write it as .obj, .stl, .glb or .part")
+    b = sub.add_parser("build", help="build a shape and write it as .obj, .stl, .glb, .step or .part")
     b.add_argument("file", help="a .shape file")
-    b.add_argument("-o", "--output", help="where to write (.obj, .stl or .glb, or .part for CAD); default: next to the file, as .obj")
+    b.add_argument("-o", "--output", help="where to write (.obj, .stl or .glb, or .step or .part for CAD); default: next to the file, as .obj")
     b.add_argument("--set", action="append", metavar="NAME=VALUE", help="a slider value; repeat for more")
     b.add_argument("--scale", type=float, help="multiply every coordinate (default: 1 for .obj, 1000 for .stl; not for .glb)")
     b.add_argument("--uv", choices=("atlas", "surface"), default="atlas",

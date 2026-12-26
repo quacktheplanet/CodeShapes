@@ -69,6 +69,7 @@ codeshapes page examples/pot.shape -o pot.html     # a live page: open it in a b
 codeshapes build examples/pot.shape -o pot.stl     # a file for a 3D printer
 codeshapes build examples/pot.shape -o pot.glb     # glTF, for game engines, web viewers and 3D programs
 codeshapes build examples/stone.shape -o stone.glb --bake   # surface detail as a normal map
+codeshapes build examples/knob.shape -o knob.step  # an exact solid for CAD: pip install "codeshapes[cad] @ git+https://github.com/quacktheplanet/CodeShapes"
 codeshapes build examples/pot.shape -o tall.obj --set height=0.14
 codeshapes check examples/pot.shape                # measure it and report problems
 ```
@@ -86,6 +87,9 @@ codeshapes check examples/pot.shape                # measure it and report probl
   and Manifold from the jsdelivr CDN, so the browser needs an internet connection to load them.
 - **`build`** writes one of three formats:
   - `.stl`: triangles, in millimetres, which is what slicers expect.
+  - `.step`: an exact solid in millimetres, with true cylinders, cones and fillets instead of
+    facets. It needs CadQuery, and mesh-only words (`displace`, `relax`, `drape`, `scatter`) can't
+    go in one. See [CAD export](docs/language.md#cad-export).
   - `.obj`: metres, with faces kept as quads and n-gons.
   - `.glb` (glTF): metres, with normals, a material per part, and UVs laid out for the whole
     shape: every surface at the same scale, none overlapping.

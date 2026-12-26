@@ -13,6 +13,7 @@ dynamic = ["version"]
 
 [project.optional-dependencies]
 test = ["pytest"]
+cad = ["cadquery>=2.4"]                   # .step files and codeshapes.step
 
 [project.scripts]
 codeshapes = "codeshapes.__main__:main"

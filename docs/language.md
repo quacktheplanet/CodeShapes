@@ -527,6 +527,28 @@ volume and area as Python.
 
 ## CAD export
 
+### STEP: an exact solid
+
+`codeshapes build knob.shape -o knob.step` writes the shape as an exact solid, in millimetres,
+for any CAD program. Holes are cylinders, turned walls are cones and tori, and rounds are true
+fillets. It needs CadQuery: `pip install "codeshapes[cad]"`. From Python,
+`solid, notes = step.solid(source, {"dia": 0.04})` gives a CadQuery object and
+`step.write(source, "knob.step")` a file.
+
+- A STEP file has no sliders: it is the shape at the values given, at one moment.
+- Each solid is measured against the mesh of the same shape, and a note says so if the two
+  disagree. Where they do, the mesh is often the rougher one: its gear teeth have straight sides,
+  and a count set by hand (`along 24`) flattens a twist.
+- `displace`, `relax`, `drape`, `scatter`, `shell` in a profile, `cap no`, a sweep with `twist` or
+  `scale`, a `repeat` in a path, and `segments` under 12 stop with a message.
+- A bevel becomes a fillet (or a chamfer with `segments 1`); its `shape` is not used. Edges picked
+  by `as` name, by part, or as `cut`, `join` or `cap` are left out with a note.
+- A loft joins its outlines in OpenCascade's own way, so between a square and a circle it can
+  differ slightly from the mesh.
+- Colours, roughness and metal stay with the mesh.
+
+### Partdown: text with live sliders
+
 `codeshapes build knob.shape -o knob.part` writes the shape as a CAD part, in
 Partdown (a text CAD format), in millimetres. There, arcs, holes and rounds are real curves
 instead of facets, the sliders still work, and the part can be stress tested or exported as STEP.
