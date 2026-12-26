@@ -16,7 +16,6 @@ Exact CAD of our own: a shape as a true solid, and STEP files.
   a mesh. Of the five newer ones, `pulse` and `sparkler` convert; `meadow` (`scatter`), `confetti`
   (`shell`) and `fountain` (an open bowl) don't yet. Surfaces that close to a point, sweeps of any
   outline, and moves after copies work here, though not in the Partdown export.
-- **`codeshapes test`** hands a shape to 3D Built for a strength test, if that is installed.
 - The reading that both CAD exports share moved out of `partdown.py` into `cad.py`. What the
   Partdown export writes didn't change by a letter. `PartdownError` is now also called `CadError`.
 - Fixed: `--time` and `--frame` were ignored when writing a `.part`.

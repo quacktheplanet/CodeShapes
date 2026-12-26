@@ -9,7 +9,6 @@
     codeshapes build fountain.shape -o water.ply --time 2       (the particles, as a point cloud)
     codeshapes page  knob.shape gear.shape -o models.html
     codeshapes check knob.shape
-    codeshapes test  hook.shape --hold "x < 0.1" --push "x > 59.9: 0, 0, -98"    (needs 3D Built)
 
 (or `python -m codeshapes ...` without installing.)
 """
@@ -231,16 +230,6 @@ def cmd_check(args):
     return 1 if any(s == "warn" for s, _m in notes) else 0
 
 
-def cmd_test(words):
-    """Hand a strength test to 3D Built, if it is installed. Code Shapes never needs it."""
-    try:
-        from built.__main__ import main as built
-    except ImportError:
-        raise ExprError("`codeshapes test` hands the part to 3D Built (the Python package `built`), "
-                        "and that isn't installed here") from None
-    return built(["test", *words])
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="codeshapes", description="Build 3D models from Code Shapes text.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -289,14 +278,8 @@ def main(argv=None):
     c.add_argument("--set", action="append", metavar="NAME=VALUE", help="a slider value; repeat for more")
     c.set_defaults(run=cmd_check)
 
-    sub.add_parser("test", add_help=False, help="hold a part, push on it and find its weakest spot (needs 3D Built; "
-                                                "its words are the same as `built test`)")
-
-    argv = sys.argv[1:] if argv is None else list(argv)
+    args = parser.parse_args(argv)
     try:
-        if argv[:1] == ["test"]:                    # its options belong to 3D Built, so they aren't read here
-            return cmd_test(argv[1:]) or 0
-        args = parser.parse_args(argv)
         return args.run(args) or 0
     except ExprError as exc:
         print(f"error: {exc}", file=sys.stderr)

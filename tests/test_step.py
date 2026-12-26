@@ -45,24 +45,6 @@ def test_without_cadquery_it_says_what_to_install(monkeypatch):
         step.solid(example("pot"))
 
 
-def test_a_strength_test_without_3d_built_says_so(monkeypatch, capsys):
-    monkeypatch.setitem(sys.modules, "built", None)
-    monkeypatch.setitem(sys.modules, "built.__main__", None)
-    assert main(["test", "x.shape", "--hold", "x < 1"]) == 1
-    assert "3D Built" in capsys.readouterr().err
-
-
-def test_a_strength_test_is_handed_over_word_for_word(monkeypatch):
-    import types
-    seen = []
-    there = types.ModuleType("built.__main__")
-    there.main = lambda words: seen.append(words) or 0
-    monkeypatch.setitem(sys.modules, "built", types.ModuleType("built"))
-    monkeypatch.setitem(sys.modules, "built.__main__", there)
-    assert main(["test", "x.shape", "--hold", "x < 1", "--set", "w=2"]) == 0
-    assert seen == [["test", "x.shape", "--hold", "x < 1", "--set", "w=2"]]
-
-
 # ---- the nine examples ---------------------------------------------------------------------
 
 @needs_cadquery
