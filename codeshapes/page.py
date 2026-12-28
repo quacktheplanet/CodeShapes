@@ -220,8 +220,9 @@ const camera = new THREE.PerspectiveCamera(35, 1, 0.001, 1000);
 const controls = new THREE.OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 scene.add(new THREE.HemisphereLight(0xdfe8ff, 0x3a3228, 1.4));
+const SHADOW_TEXELS = 3;
 const sun = new THREE.DirectionalLight(0xfff4e6, 3.2);
-sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0002; sun.shadow.normalBias = 0.02;
+sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0002; sun.shadow.normalBias = 0.02;   // build() raises normalBias for a large model
 scene.add(sun, sun.target);
 const fill = new THREE.DirectionalLight(0xcfe0ff, 0.8);
 scene.add(fill);
@@ -280,6 +281,18 @@ function geometry(solid) {
 const values = {};
 data.params.forEach((p) => { values[p.name] = p.default; });
 let framed = false, sized = false, pending = false, homeView = null, last = null, fitV = 1, fitH = 1, engineFailed = false;
+let extent = 1;                              // the radius of what is on show, in metres: a knob is 0.03, a house on its lot 30
+
+function depthRange() {
+  // The depth buffer is finest just past the near plane. With that plane fixed at a millimetre, a building seen from
+  // 100 m has about a metre of depth to tell its faces apart, and they flicker through each other. So the range follows
+  // the view: near is a hundredth of the way to what the camera looks at, far reaches past the ground.
+  const d = camera.position.distanceTo(controls.target);
+  const near = Math.max(d / 100, 1e-4), far = d + extent * 20;
+  if (Math.abs(near - camera.near) > camera.near * 0.02 || Math.abs(far - camera.far) > camera.far * 0.02) {
+    camera.near = near; camera.far = far; camera.updateProjectionMatrix();
+  }
+}
 // time: a clock the page keeps, shown when something in the shape moves or it has particles
 const clock = { t: 0, playing: true, shown: false, moving: false, length: null, mode: "loop", keyed: new Set(), last: 0 };
 const clockEl = document.getElementById("clock"), playBtn = document.getElementById("play"), scrub = document.getElementById("scrub"), nowOut = document.getElementById("now");
@@ -382,6 +395,10 @@ function build() {
     fill.position.set(centre.x - radius * 3, centre.y + radius, centre.z - radius * 2);
     const cam = sun.shadow.camera; cam.left = cam.bottom = -radius * 2; cam.right = cam.top = radius * 2;
     cam.near = radius * 0.1; cam.far = radius * 10; cam.updateProjectionMatrix();
+    // The offset that keeps a lit face from shading itself: 2 cm, which suits anything up to a few metres across, and
+    // never less than a few texels of the shadow map, which on a house on its lot are each several centimetres wide.
+    sun.shadow.normalBias = Math.max(0.02, SHADOW_TEXELS * (radius * 4 / sun.shadow.mapSize.x));
+    extent = radius;
     if (!framed) { home(centre, radius * (shape.particles.length ? 1.6 : 1)); framed = true; }   // room for what flies
   }
   const ms = performance.now() - t0;
@@ -977,7 +994,7 @@ function frame(now) {
     if (scope) for (const [input, p, , out, digits] of inputs) if (clock.keyed.has(p.name)) { input.value = scope[p.name]; out.textContent = (+scope[p.name]).toFixed(digits); }
   }
   try { runParticles(); } catch (e) { showError(e.message); }
-  controls.update(); renderer.render(scene, camera);
+  controls.update(); depthRange(); renderer.render(scene, camera);
   drawWater();
 }
 // for checking: put the clock at a time, paused, and draw

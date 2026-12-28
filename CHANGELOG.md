@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed: large models flickered and striped in the live page.** A model tens of metres across, such as
+  a house standing on its lot, showed bands across flat ground and faces showing through one another.
+  The camera's depth range was fixed at a millimetre to a kilometre, which at 100 m leaves about a metre
+  of depth to tell faces apart. The range now follows the view: near is a hundredth of the distance to
+  what the camera looks at. The shadow offset, a fixed 2 cm, is now never less than three texels of the
+  shadow map. Models up to a few metres across render as they did.
+
 ## 0.15.0 (December 2026)
 
 Wind, pieces that tumble, and exact CAD: a shape as a true solid, in a STEP file.
