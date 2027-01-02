@@ -3084,10 +3084,14 @@ function sharedCalls(texts) {
 // says none. {functions, body, color, roughness, metal, uniforms}: put `functions` outside main and `body` inside a
 // function that has `vec3 cs_P`, the point in the shape's own metres (Z up); then `color` (three of them),
 // `roughness` and `metal` are expressions, or null where the part doesn't say. `uniforms` are the names it reads,
-// each a `uniform float s_<name>` to set from shape.values().
-function lookProgram(shape, name) {
-  const part = shape.parts.find((p) => p[0] === name), said = {};
-  for (const [word, rest, line] of part ? part[2] : []) if (LOOK_WORDS.includes(word)) said[word] = [splitArgs(rest, [])[0], line];
+// each a `uniform float s_<name>` to set from shape.values(). `under` is the part this one cut into: what it says
+// holds for whatever this one doesn't.
+function lookProgram(shape, name, under) {
+  const said = {};
+  for (const who of [under, name]) {
+    const part = shape.parts.find((p) => p[0] === who);
+    for (const [word, rest, line] of part ? part[2] : []) if (LOOK_WORDS.includes(word)) said[word] = [splitArgs(rest, [])[0], line];
+  }
   const words = LOOK_WORDS.filter((w) => said[w]);
   if (!words.length) return null;
   const env = { scope: shape.values(), defs: shape.defs, used: new Set(), made: new Map(), order: [], stack: [], what: "color, roughness and metal", own: ["x", "y", "z"] };
@@ -4406,6 +4410,55 @@ function combine(parts, wasm, finish) {
   }
 }
 
+// Which part each triangle of the combined shape takes its look from. Its own, except for the faces a part that cuts
+// has left: those show what was cut, so they look like the part just behind them (of parts that overlap there, the
+// last one written). A flat face is decided as a whole, by area. The same rule as csg.looks_from in Python.
+function looksFrom(parts, cut) {
+  const { verts, tris, partOfTri } = cut, out = Int32Array.from(partOfTri), lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  for (let k = 0; k < verts.length; k++) { const c = k % 3; if (verts[k] < lo[c]) lo[c] = verts[k]; if (verts[k] > hi[c]) hi[c] = verts[k]; }
+  const inset = 1e-5 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2;
+  const at = (i) => [verts[3 * i], verts[3 * i + 1], verts[3 * i + 2]];
+  for (const who of new Set(partOfTri)) {
+    if (who < 0 || parts[who].mode === "add") continue;
+    const mine = [], hosts = [];
+    for (let k = 0; k < partOfTri.length; k++) if (partOfTri[k] === who) mine.push(k);
+    for (let k = 0; k < who; k++) if (parts[k].mode === "add" && !parts[k].solid.empty) hosts.push(k);
+    if (!hosts.length) continue;
+    for (const k of mine) out[k] = hosts[0];
+    if (hosts.length === 1) continue;
+    const area = [], normal = [], points = new Float64Array(3 * mine.length);
+    mine.forEach((k, j) => {
+      const [a, b, c] = [0, 1, 2].map((i) => at(tris[3 * k + i])), cross = v3.cross(v3.sub(b, a), v3.sub(c, a)), size = Math.sqrt(v3.dot(cross, cross));
+      area.push(size); normal.push(cross.map((x) => x / Math.max(size, 1e-30)));
+      for (let i = 0; i < 3; i++) points[3 * j + i] = (a[i] + b[i] + c[i]) / 3 - normal[j][i] * inset;
+    });
+    const behind = new Int32Array(mine.length).fill(-1);
+    for (const k of hosts) insideOf(points, parts[k].solid).forEach((yes, j) => { if (yes) behind[j] = k; });
+    // the triangles of one flat face: joined across the edges they share
+    const face = mine.map((_, j) => j), edges = new Map(), votes = new Map();
+    const find = (a) => { while (face[a] !== a) a = face[a] = face[face[a]]; return a; };
+    mine.forEach((k, j) => {
+      for (let i = 0; i < 3; i++) {
+        const a = tris[3 * k + i], b = tris[3 * k + (i + 1) % 3], key = Math.min(a, b) + "," + Math.max(a, b), other = edges.get(key);
+        if (other === undefined) edges.set(key, j);
+        else if (v3.dot(normal[j], normal[other]) > 0.99999) face[find(j)] = find(other);
+      }
+    });
+    mine.forEach((_, j) => {
+      if (behind[j] < 0) return;
+      const root = find(j);
+      if (!votes.has(root)) votes.set(root, new Map());
+      votes.get(root).set(behind[j], (votes.get(root).get(behind[j]) || 0) + area[j]);
+    });
+    mine.forEach((k, j) => {
+      let best = -1, most = -1;
+      for (const [h, size] of [...(votes.get(find(j)) || [])].sort((a, b) => a[0] - b[0])) if (size * (1 + 1e-6 * h) > most) { most = size * (1 + 1e-6 * h); best = h; }
+      if (best >= 0) out[k] = best;
+    });
+  }
+  return out;
+}
+
 // ---- back to faces a person can work with (the same as csg.polygons in Python) -----------
 function singleLoop(tris) {
   const edges = new Set(), key = (a, b) => a + "," + b;
@@ -4494,7 +4547,7 @@ function polygonsOf(cut) {
   return { polys, owners };
 }
 
-const CodeShapes = { parse, evaluate, splitArgs, ExprError, ShapeError, Solid, join, triangulate, combine, polygonsOf,
+const CodeShapes = { parse, evaluate, splitArgs, ExprError, ShapeError, Solid, join, triangulate, combine, looksFrom, polygonsOf,
   scatterPoints, describeParticles, particleProgram, lookProgram, emitTable, particleClock, distanceGrid, fluidBox, fluidWalls, randOf };
 if (typeof module !== "undefined" && module.exports) module.exports = CodeShapes;
 else root.CodeShapes = CodeShapes;
