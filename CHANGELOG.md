@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Fixed: one side of a loft took no texture.** Round a closed outline a loft numbered its points from 0
+  to 1, so the side that closes the outline, from the last point back to the first, had no width in UV.
+  In the atlas that side had no room, and a baked colour or roughness map left it the plain default
+  colour: a bare facet on a cone, or a bare face on a roof lofted up to a point. The points now stop
+  short of 1, as an extrude's already did, and the closing side gets its share. A loft's own UVs (`uv:
+  "surface"`) change with this: n sides now take 1/n of v each, where they took 1/(n - 1) and 0.
 - **Fixed: large models flickered and striped in the live page.** A model tens of metres across, such as
   a house standing on its lot, showed bands across flat ground and faces showing through one another.
   The camera's depth range was fixed at a millimetre to a kilometre, which at 100 m leaves about a metre
