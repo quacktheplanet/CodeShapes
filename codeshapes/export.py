@@ -779,6 +779,7 @@ def bake_normal_map(mesh, size=1024, spread=4):
 
 _USES_PLACE = re.compile(r"\b[xyz]\b")
 DEFAULT_ROUGHNESS, DEFAULT_METAL = 0.45, 0.0
+INSET = 1e-5                            # of half the shape's size: how far inside the surface a look is read
 
 
 def _look_at(part, word, points):
@@ -801,12 +802,13 @@ def look_varies(mesh):
             any(uses(p, "roughness") or uses(p, "metal") for p in parts))
 
 
-def bake_look(mesh, size=1024, color=DEFAULT_COLOR, spread=4):
+def bake_look(mesh, size=1024, color=DEFAULT_COLOR, spread=4, colors=None):
     """The textures a shape's `color`, `roughness` and `metal` maths ask for, in the mesh's
     `atlas()` layout: (base colour, metal and roughness), each (size, size, 3) uint8, or None
     where no part's maths changes from place to place (plain material settings do the job).
     The colour picture is sRGB, as glTF wants; the other holds roughness in green and metal in
-    blue. Parts that don't say get `color` and the default roughness and metal."""
+    blue. Parts that don't say get `color` and the default roughness and metal; a part named in
+    `colors` ({part name: (r, g, b)}) gets that colour whatever its maths says."""
     if mesh._parts is None:
         raise ExprError("this mesh wasn't made by export.build, so how its parts look isn't known")
     size = int(size)
@@ -817,7 +819,12 @@ def bake_look(mesh, size=1024, color=DEFAULT_COLOR, spread=4):
         return None, None
     points, uvs, tris, owner, _info = mesh.atlas()
     rows, cols, which, weights = _texels(uvs, tris, size)
-    place = (points[tris[which]] * weights).sum(axis=1)
+    corners = points[tris]
+    # read a hair inside the surface: where a face lies exactly on the edge between two bricks,
+    # rounding would otherwise pick one or the other from texel to texel
+    face = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+    face /= np.maximum(np.linalg.norm(face, axis=1, keepdims=True), 1e-30)
+    place = (corners[which] * weights).sum(axis=1) - face[which] * (INSET * np.linalg.norm(np.ptp(points, axis=0)) / 2)
     tint = np.tile(np.asarray(color, float), (len(place), 1))
     rough = np.full(len(place), DEFAULT_ROUGHNESS)
     metal = np.full(len(place), DEFAULT_METAL)
@@ -829,6 +836,8 @@ def bake_look(mesh, size=1024, color=DEFAULT_COLOR, spread=4):
             got = _look_at(mesh._parts[who], word, place[m])
             if got is not None:
                 target[m] = got
+        if who < len(mesh.part_names) and mesh.part_names[who] in (colors or {}):
+            tint[m] = colors[mesh.part_names[who]]
     done = np.zeros((size, size), bool)
     done[rows, cols] = True
     pictures = []
@@ -1046,10 +1055,13 @@ def animation(shape, values=None, frames=None, colors=None):
 
 
 def write(mesh, path, scale=None, colors=None, uv="atlas", normal_map=None, occlusion_map=None,
-          color_map=None, metal_rough_map=None):
+          color_map=None, metal_rough_map=None, paint=1024):
     """Write the mesh to `path`; the ending picks the format (.obj, .stl or .glb). `scale`
     multiplies every coordinate: 1 for OBJ and 1000 for STL unless given (glTF is always
     metres). `colors` is {part name: (r, g, b)} and `uv` is "atlas" or "surface", both for glTF.
+    A glTF file whose `color`, `roughness` or `metal` maths changes from place to place gets it
+    painted into textures, `paint` texels across, unless `color_map` or `metal_rough_map` is given;
+    0 leaves them out. They need the "atlas" layout.
     Returns the unit written."""
     ending = os.path.splitext(str(path))[1].lower()
     if ending == ".obj":
@@ -1065,6 +1077,8 @@ def write(mesh, path, scale=None, colors=None, uv="atlas", normal_map=None, occl
     if ending == ".glb":
         if scale not in (None, 1, 1.0):
             raise ExprError("glTF is always in metres: leave --scale out")
+        if paint and uv == "atlas" and color_map is None and metal_rough_map is None and mesh._parts is not None:
+            color_map, metal_rough_map = bake_look(mesh, paint, colors=colors)
         with open(path, "wb") as fh:
             fh.write(gltf_bytes(mesh, colors, uv=uv, normal_map=normal_map, occlusion_map=occlusion_map,
                                 color_map=color_map, metal_rough_map=metal_rough_map))

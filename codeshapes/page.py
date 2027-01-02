@@ -66,6 +66,7 @@ def shape_page(path, source, title="Shape", subtitle="", colors=None, color=(0.7
                         "min": lo, "max": hi} for n, d, lo, hi in shape.params],
             "color": [float(c) for c in color],
             "colors": {k: [float(c) for c in v] for k, v in (colors or {}).items()},
+            "given": sorted(given),                 # these keep the colour they were given, whatever the source says
             "roughness": float(roughness), "metalness": float(metalness), "notes": notes,
             "csg": cutting, "manifold": manifold_url}
     if examples:
@@ -234,9 +235,73 @@ scene.add(holder);
 const lin = (c) => new THREE.Color(c[0], c[1], c[2]);
 const materials = {};
 function material(name) {
-  if (!materials[name]) materials[name] = new THREE.MeshStandardMaterial({
-    color: lin(data.colors[name] || data.color), roughness: data.roughness, metalness: data.metalness, side: THREE.DoubleSide });
+  if (!materials[name]) {
+    const made = materials[name] = new THREE.MeshStandardMaterial({
+      color: lin(data.colors[name] || data.color), roughness: data.roughness, metalness: data.metalness, side: THREE.DoubleSide });
+    if (renderer.capabilities.isWebGL2) dress(made, CodeShapes.lookProgram(shape, name), (data.given || []).includes(name));
+  }
   return materials[name];
+}
+// A part's colour, roughness and metal are maths, so they are worked out at every pixel, from the same text the
+// textures of a glTF file are painted from: a pattern shows on a flat wall of one face as well as on a round pot.
+// Each pixel takes the average of four points inside it, so fine lines don't flicker when they are far away.
+// They are read a hair inside the surface (as export.bake_look does): where a face lies exactly on the edge between
+// two bricks, rounding would otherwise pick one or the other from pixel to pixel.
+const inset = { value: 0 };
+function dress(made, look, keepColor) {
+  if (!look || (keepColor && look.roughness === null && look.metal === null)) return;
+  const color = keepColor ? null : look.color, uniforms = { uInset: inset };
+  for (const name of look.uniforms) uniforms["s_" + name] = { value: 0 };
+  made.userData.look = { names: look.uniforms, uniforms };
+  const text = `${look.functions}
+varying vec3 vPlace;
+void csLook(vec3 cs_P, inout vec3 c, inout float r, inout float m) {
+${look.body}
+  ${color ? `c += clamp(vec3(${color.join(", ")}), 0.0, 1.0);` : ""}
+  ${look.roughness !== null ? `r += clamp(float(${look.roughness}), 0.0, 1.0);` : ""}
+  ${look.metal !== null ? `m += clamp(float(${look.metal}), 0.0, 1.0);` : ""}
+}
+`;
+  if (look.metal !== null) made.envMap = surroundings();
+  made.onBeforeCompile = (program) => {
+    Object.assign(program.uniforms, uniforms);
+    program.vertexShader = program.vertexShader.replace("#include <common>", "#include <common>\nuniform float uInset; varying vec3 vPlace;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvec3 csAt = position - normal * uInset; vPlace = vec3(csAt.x, -csAt.z, csAt.y);");
+    program.fragmentShader = program.fragmentShader.replace("#include <common>", "#include <common>\n" + text)
+      .replace("#include <color_fragment>", `#include <color_fragment>
+  vec3 csC = vec3(0.0); float csR = 0.0, csM = 0.0;
+  { vec3 dx = dFdx(vPlace), dy = dFdy(vPlace);
+    csLook(vPlace + 0.125 * dx + 0.375 * dy, csC, csR, csM); csLook(vPlace - 0.125 * dx - 0.375 * dy, csC, csR, csM);
+    csLook(vPlace + 0.375 * dx - 0.125 * dy, csC, csR, csM); csLook(vPlace - 0.375 * dx + 0.125 * dy, csC, csR, csM); }
+  ${color ? "diffuseColor.rgb = csC * 0.25;" : ""}`)
+      .replace("#include <roughnessmap_fragment>", look.roughness !== null ? "float roughnessFactor = csR * 0.25;" : "#include <roughnessmap_fragment>")
+      .replace("#include <metalnessmap_fragment>", look.metal !== null ? "float metalnessFactor = csM * 0.25;" : "#include <metalnessmap_fragment>")
+      .replace("#include <lights_fragment_maps>", "#include <lights_fragment_maps>" + (look.metal !== null ? "\n  radiance *= metalnessFactor; iblIrradiance *= metalnessFactor;" : ""));
+  };
+  made.customProgramCacheKey = () => text;
+}
+// the sliders and the clock, handed to the looks: no surface is built again for a colour
+function feedLooks() {
+  let scope = null;
+  for (const made of Object.values(materials)) {
+    const look = made.userData.look;
+    if (!look || !look.names.length) continue;
+    scope = scope || shape.values(at());
+    for (const name of look.names) look.uniforms["s_" + name].value = scope[name];
+  }
+}
+// bare metal shows what is round it: a plain room, light above and dark below, with a bright window
+let room = null;
+function surroundings() {
+  if (room) return room;
+  const around = new THREE.Scene(), maker = new THREE.PMREMGenerator(renderer);
+  around.add(new THREE.Mesh(new THREE.SphereGeometry(5, 32, 16), new THREE.ShaderMaterial({ side: THREE.BackSide,
+    vertexShader: "varying vec3 vAt; void main() { vAt = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
+    fragmentShader: `varying vec3 vAt; void main() { vec3 d = normalize(vAt);
+      vec3 c = mix(vec3(0.16, 0.14, 0.12), vec3(0.75, 0.82, 0.92), smoothstep(-0.25, 0.75, d.y));
+      gl_FragColor = vec4(c + 5.0 * smoothstep(0.80, 0.93, dot(d, normalize(vec3(0.55, 0.65, 0.5)))), 1.0); }` })));
+  room = maker.fromScene(around, 0.02).texture; maker.dispose();
+  return room;
 }
 
 // Z up to Y up, and normals that stay smooth across curves but break at real corners
@@ -353,6 +418,8 @@ function build() {
       else cut = CodeShapes.combine(parts, wasm, bevels);
     }
   } catch (e) { showError(e.message); return; }
+  // the looks are checked before anything is drawn: a mistake in one is said the way any other mistake is
+  try { for (const p of parts) if (p.mode === "add") material(p.name); feedLooks(); } catch (e) { showError(e.message); return; }
   errBox.textContent = "";
   try { syncParticles(parts); } catch (e) { showError(e.message); return; }
   last = { parts, cut };
@@ -381,6 +448,7 @@ function build() {
   } else {
     for (const part of parts) {
       const mesh = had.get(part.solid) || new THREE.Mesh(geometry(part.solid), material(part.name));
+      mesh.material = material(part.name);
       mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = part.name; mesh.userData.solid = part.solid;
       mesh.visible = !hiddenParts.has(part.name);          // a part only there to be drawn at each particle
       holder.add(mesh);
@@ -399,6 +467,7 @@ function build() {
     // never less than a few texels of the shadow map, which on a house on its lot are each several centimetres wide.
     sun.shadow.normalBias = Math.max(0.02, SHADOW_TEXELS * (radius * 4 / sun.shadow.mapSize.x));
     extent = radius;
+    inset.value = 1e-5 * radius;
     if (!framed) { home(centre, radius * (shape.particles.length ? 1.6 : 1)); framed = true; }   // room for what flies
   }
   const ms = performance.now() - t0;
@@ -444,6 +513,7 @@ function useSource(text, fresh) {
   let next;
   try { next = CodeShapes.parse(text); } catch (e) { showError(e.message); return; }
   shape = next;
+  for (const name of Object.keys(materials)) { materials[name].dispose(); delete materials[name]; }   // new text, new looks
   const params = next.params.map((p) => {
     const kept = values[p.name], keep = !fresh && typeof kept === "number" && kept >= p.min && kept <= p.max;
     return { name: p.name, default: p.default, min: p.min, max: p.max, value: keep ? kept : p.default };
@@ -470,7 +540,6 @@ if (examples.length > 1) {
     document.getElementById("subtitle").textContent = ex.subtitle || "";
     editor.value = ex.source.trim(); errBox.textContent = "";
     data.colors = ex.colors || {};                // each model's parts in their own colours
-    for (const name of Object.keys(materials)) { materials[name].dispose(); delete materials[name]; }
     useSource(ex.source, true);
   });
 }

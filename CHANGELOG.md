@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- **The live page shows `color`, `roughness` and `metal` as they are written.** Each part used to get one plain
+  colour, so a brick wall was grey and the glazed pot had no glaze, and roughness and metal were left out. Now the
+  page works them out at every pixel, from the same maths a glTF file's textures are painted from, and a wall of a
+  single flat face shows its bricks. Sliders, the clock and edits to the source reach them. Needs WebGL 2; without
+  it a part keeps one colour, as before.
+- **`export.write(mesh, "x.glb")` paints those looks into textures by itself,** as the command line already did. From
+  Python a look that changed from place to place came out as one plain colour unless you called `bake_look` first.
+  `paint=2048` sets the size, `paint=0` leaves the textures out. `--frames` with .glb files does the same.
+- **A look is read a hair inside the surface,** so a face that lies exactly on the edge between two bricks is one
+  brick, not a speckle of both.
 - **Fixed: one side of a loft took no texture.** Round a closed outline a loft numbered its points from 0
   to 1, so the side that closes the outline, from the last point back to the first, had no width in UV.
   In the atlas that side had no room, and a baked colour or roughness map left it the plain default

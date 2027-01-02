@@ -110,7 +110,7 @@ def cmd_frames(args, shape, out):
             with open(path, "wb") as fh:
                 fh.write(particles.ply_bytes(system.at(f / system.fps)))
         else:
-            export.write(export.build(shape, {**values, "frame": f}), path, args.scale, uv=args.uv)
+            export.write(export.build(shape, {**values, "frame": f}), path, args.scale, uv=args.uv, paint=args.paint)
     print(f"wrote {last - first + 1} files, {os.path.join(folder, name)} for frames {first} to {last} ({fps:g} a second)")
 
 
