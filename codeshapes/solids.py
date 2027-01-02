@@ -1856,7 +1856,9 @@ def loft(profiles, heights=None, steps=1, cap=True, axis="z"):
     verts = _orient(np.stack([grid[..., 0], grid[..., 1],
                               np.broadcast_to(z, grid.shape[:2])], axis=-1).reshape(-1, 3), axis)
     u = (np.asarray(levels, float) - levels[0]) / ((levels[-1] - levels[0]) or 1.0)
-    v = np.linspace(0.0, 1.0, count)
+    # Round a closed outline the last point stops short of 1: the rest is the side back to the
+    # start. Counted all the way to 1, that side had no width in UV and took no texture.
+    v = np.linspace(0.0, 1.0, count, endpoint=not closed)
     faces, uvs, sharp_edges, tags = _stitch(len(rings), count, u, v,
                                             close_rings=False, close_profile=closed,
                                             sharp_along=corner_cols)

@@ -160,6 +160,28 @@ def test_seams():
     across = np.sort(np.ptp(box.uvs[walls][:, :, 1], axis=1))
     check(np.allclose(across, [1 / 6, 1 / 6, 1 / 3, 1 / 3], atol=1e-6),
           "around a closed outline, each side gets its share of v by its length, the closing side too")
+    # a loft round a closed outline: eight sides up to a point
+    ring = [(2 * np.cos(k * np.pi / 4), 2 * np.sin(k * np.pi / 4)) for k in range(8)]
+
+    def outline(scale):
+        pts = [f"{x * scale:.5f}, {y * scale:.5f}" for x, y in ring]
+        return "  profile\n    move " + pts[0] + "\n" + "".join(f"    line {p}\n" for p in pts[1:]) + "    close\n"
+
+    source = "part spire\n" + outline(1) + outline(0.01) + "  loft\n  scale z 1.5\n"
+    spire = parse(source).build()
+    sides = np.ptp(spire.verts[spire.faces][:, :, 2], axis=1) > 0
+    across = np.ptp(spire.uvs[sides][:, :, 1], axis=1)
+    check(len(across) == 8 and np.allclose(across, 1 / 8, atol=1e-6),
+          "round a lofted outline every side has its share of v, the side that closes it too")
+    check(abs(float(spire.uvs[sides][:, :, 1].max()) - 1.0) < 1e-6 and float(spire.uvs[sides][:, :, 1].min()) == 0.0,
+          "and v runs from 0 to 1 once round")
+    points, uvs, tris, _part, _info = export.build(parse(source), {}).atlas()
+    p, t = points[tris], uvs[tris]
+    real = np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1) / 2
+    d1, d2 = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+    laid = np.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0])
+    check(bool(np.all(laid[real > 1e-3] > 1e-9)),
+          "so every side has room in the atlas: the closing side used to have none, and came out unpainted")
 
 
 def test_atlas():
