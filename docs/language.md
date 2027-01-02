@@ -404,7 +404,8 @@ part pot
 
 - These lines change no geometry. A glTF export carries them: plain numbers become the part's
   material, and looks that change from place to place are painted into textures in the shape's
-  own UV layout. OBJ and STL files have no materials, so they ignore them.
+  own UV layout. The live page works them out at every pixel, so a pattern shows on a flat wall
+  of one face too, and follows the sliders. OBJ and STL files have no materials, so they ignore them.
 - Colours are linear (not sRGB). A part that doesn't say gets a neutral grey.
 
 ## Rounds and chamfers

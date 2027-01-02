@@ -1941,7 +1941,7 @@ function repeatHeader(rest, line) {
 const opKey = (line, rounds) => (rounds.length ? `${line}@${rounds.join(".")}` : line);
 const lineOf = (key) => String(key).split("@")[0];
 const SOLID_WORDS = ["revolve", "extrude", "sweep", "loft", "surface", "displace", "relax", "drape", "translate", "rotate", "scale", "array", "smooth", "bevel", "at", "mirror", "scatter", "color", "roughness", "metal"];
-// how a part looks; these change no geometry, so this build only checks them and moves on
+// how a part looks; these change no geometry, so the build passes them by (lookProgram turns them into GLSL)
 const LOOK_WORDS = ["color", "roughness", "metal"];
 const DETAIL_PRESETS = { draft: 0.003, normal: 0.001, fine: 0.0003 };
 const CLASSIC = { segments: 48, arc: 12, curve: 24, path: 32 };
@@ -2943,7 +2943,7 @@ function glslMaths(text, env, allow, locals = []) {
   function factor() { if (isOp("-")) { i++; return `(-${factor()})`; } if (isOp("+")) { i++; return factor(); } return power(); }
   function power() {
     const base = atom();
-    if (isOp("[")) throw new ExprError("a point can't be used in particle maths");
+    if (isOp("[")) throw new ExprError(`a point can't be used in ${env.what || "particle"} maths`);
     if (isOp("**")) { i++; return `csPow(${base}, ${factor()})`; }
     return base;
   }
@@ -2953,7 +2953,7 @@ function glslMaths(text, env, allow, locals = []) {
     if (t.k === "num") return glslNumber(t.v);
     if (t.k === "op" && t.v === "(") {
       const inner = expr();
-      if (isOp(",")) throw new ExprError("a point can't be used in particle maths");
+      if (isOp(",")) throw new ExprError(`a point can't be used in ${env.what || "particle"} maths`);
       if (!isOp(")")) bad("a bracket is not closed");
       i++;
       return `(${inner})`;
@@ -2967,21 +2967,21 @@ function glslMaths(text, env, allow, locals = []) {
         if (!isOp(")")) for (;;) { args.push(expr()); if (isOp(",")) { i++; continue; } break; }
         if (!isOp(")")) bad("a function call is not closed");
         i++;
-        if (name === "rand") {
+        if (name === "rand" && !env.what) {
           if (args.length > 1) throw new ExprError("rand: takes 0 to 1 arguments, got " + args.length);
           return `csRandOf(cs_i, ${args.length ? args[0] : "0.0"})`;
         }
         const entry = GLSL_FN[name];
         if (!entry) {
           if (!Object.prototype.hasOwnProperty.call(env.defs, name))
-            throw new ExprError(`unknown function '${name}'. Available: ${Array.from(new Set(Object.keys(FN).concat(Object.keys(env.defs), "rand"))).sort().join(", ")}`);
+            throw new ExprError(`unknown function '${name}'. Available: ${Array.from(new Set(Object.keys(FN).concat(Object.keys(env.defs), env.what ? [] : "rand"))).sort().join(", ")}`);
           const d = env.defs[name];
           if (args.length !== d.params.length)
             throw new ExprError(`${name} takes ${d.params.length} input${d.params.length !== 1 ? "s" : ""} (${d.params.join(", ")}), got ${args.length} in '${text}'`);
           if (!env.made.has(name)) {
             if (env.stack.includes(name)) throw new ExprError(`${name} calls itself, which never finishes`);
             env.stack.push(name);
-            const body = glslMaths(d.body, env, null, d.params);
+            const body = glslMaths(d.body, env, env.own || null, d.params);
             env.stack.pop();
             env.made.set(name, `float d_${name}(${d.params.map((p) => "float l_" + p).join(", ")}) { return ${body}; }`);
             env.order.push(name);
@@ -3059,6 +3059,46 @@ float csVoronoi(vec3 p) {
   return best;
 }
 `;
+// the same call written out more than once (a glaze that sets red, green, blue and roughness) is worked out once
+function sharedCalls(texts) {
+  const seen = new Map();
+  for (const text of texts) {
+    const calls = /\b(?:d_\w+|csNoise|csVoronoi)\(/g;
+    for (let m; (m = calls.exec(text));) {
+      let depth = 0, end = m.index;
+      do { const c = text[end++]; if (c === "(") depth++; else if (c === ")") depth--; if (!depth && c === ")") break; } while (end < text.length);
+      const call = text.slice(m.index, end);
+      seen.set(call, (seen.get(call) || 0) + 1);
+    }
+  }
+  const lines = [], names = [];
+  for (const call of [...seen.keys()].filter((c) => seen.get(c) > 1).sort((a, b) => b.length - a.length)) {
+    if (!texts.some((t) => t.includes(call))) continue;         // it only came inside a longer one
+    const name = "cs_h" + names.length;
+    names.push(name); lines.push(`  float ${name} = ${call};`);
+    texts = texts.map((t) => t.split(call).join(name));
+  }
+  return [lines, texts];
+}
+// A part's `color`, `roughness` and `metal` as GLSL, for a page that works them out at every pixel, or null if it
+// says none. {functions, body, color, roughness, metal, uniforms}: put `functions` outside main and `body` inside a
+// function that has `vec3 cs_P`, the point in the shape's own metres (Z up); then `color` (three of them),
+// `roughness` and `metal` are expressions, or null where the part doesn't say. `uniforms` are the names it reads,
+// each a `uniform float s_<name>` to set from shape.values().
+function lookProgram(shape, name) {
+  const part = shape.parts.find((p) => p[0] === name), said = {};
+  for (const [word, rest, line] of part ? part[2] : []) if (LOOK_WORDS.includes(word)) said[word] = [splitArgs(rest, [])[0], line];
+  const words = LOOK_WORDS.filter((w) => said[w]);
+  if (!words.length) return null;
+  const env = { scope: shape.values(), defs: shape.defs, used: new Set(), made: new Map(), order: [], stack: [], what: "color, roughness and metal", own: ["x", "y", "z"] };
+  const written = words.map((w) => wrapLine(said[w][1], () => said[w][0].map((t) => glslMaths(t, env, env.own))));
+  const [lines, flat] = sharedCalls(written.flat()), out = { color: null, roughness: null, metal: null };
+  let at = 0;
+  words.forEach((w, k) => { const mine = flat.slice(at, at += written[k].length); out[w] = w === "color" ? mine : mine[0]; });
+  const uniforms = [...env.used].sort();
+  const functions = ["#define CS_SEED 0", ...uniforms.map((u) => `uniform float s_${u};`), GLSL_HELPERS, ...env.order.map((d) => env.made.get(d))].join("\n");
+  return Object.assign(out, { functions, body: lines.join("\n"), uniforms });
+}
 // the GLSL for one `particles` block at these slider values: everything a page needs to run it
 function particleProgram(shape, name, values) {
   const spec = describeParticles(shape, name), fixed = {};
@@ -4455,7 +4495,7 @@ function polygonsOf(cut) {
 }
 
 const CodeShapes = { parse, evaluate, splitArgs, ExprError, ShapeError, Solid, join, triangulate, combine, polygonsOf,
-  scatterPoints, describeParticles, particleProgram, emitTable, particleClock, distanceGrid, fluidBox, fluidWalls, randOf };
+  scatterPoints, describeParticles, particleProgram, lookProgram, emitTable, particleClock, distanceGrid, fluidBox, fluidWalls, randOf };
 if (typeof module !== "undefined" && module.exports) module.exports = CodeShapes;
 else root.CodeShapes = CodeShapes;
 })(typeof self !== "undefined" ? self : this);

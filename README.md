@@ -222,7 +222,7 @@ export.write(mesh, "pot.glb", colors={"pot": (0.8, 0.35, 0.2)})   # a colour per
 stone = parse(open("examples/stone.shape").read())   # a shape that uses `displace`
 light = export.build(stone, displace="map")           # a lighter mesh...
 image = export.bake_normal_map(light, 2048)           # ...and a normal map for it
-export.write(light, "stone.glb", normal_map=image)
+export.write(light, "stone.glb", normal_map=image)      # looks that vary are painted in too
 
 page.shape_page("pot.html", source, title="Plant pot")
 ```
