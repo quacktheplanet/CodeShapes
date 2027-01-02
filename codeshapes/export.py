@@ -84,6 +84,10 @@ class Mesh:
             self._atlas = (key, atlas(*self.textured(), margin=margin))
         return self._atlas[1]
 
+    def looks_from(self, points, tris, owner):
+        """Which part each of these triangles takes its look from: see csg.looks_from."""
+        return csg.looks_from(self._parts, points, tris, owner) if self.combined and self._parts else owner
+
     def __repr__(self):
         return f"Mesh({len(self.verts)} verts, {len(self.polys)} faces, {len(self.part_names)} parts)"
 
@@ -794,6 +798,18 @@ def _look_at(part, word, points):
     return np.stack([one(t) for t in written], axis=1) if word == "color" else one(written)
 
 
+def _look_of(mesh, who, host, word, points, colors=None):
+    """What a surface of part `who` shows of `word`: what is given in `colors`, else what the part
+    says, else what the part it was cut from (`host`) has. None if nobody says."""
+    for k in dict.fromkeys((who, host)):
+        if word == "color" and mesh.part_names[k] in (colors or {}):
+            return np.tile(np.asarray(colors[mesh.part_names[k]], float)[:3], (len(points), 1))
+        got = _look_at(mesh._parts[k], word, points)
+        if got is not None:
+            return got
+    return None
+
+
 def look_varies(mesh):
     """(does any part's color change from place to place, does any roughness or metal)."""
     parts = mesh._parts or []
@@ -807,7 +823,8 @@ def bake_look(mesh, size=1024, color=DEFAULT_COLOR, spread=4, colors=None):
     `atlas()` layout: (base colour, metal and roughness), each (size, size, 3) uint8, or None
     where no part's maths changes from place to place (plain material settings do the job).
     The colour picture is sRGB, as glTF wants; the other holds roughness in green and metal in
-    blue. Parts that don't say get `color` and the default roughness and metal; a part named in
+    blue. The faces a cut leaves look like the part that was cut, in whatever the cutter doesn't
+    say itself. Parts that don't say get `color` and the default roughness and metal; a part named in
     `colors` ({part name: (r, g, b)}) gets that colour whatever its maths says."""
     if mesh._parts is None:
         raise ExprError("this mesh wasn't made by export.build, so how its parts look isn't known")
@@ -828,16 +845,15 @@ def bake_look(mesh, size=1024, color=DEFAULT_COLOR, spread=4, colors=None):
     tint = np.tile(np.asarray(color, float), (len(place), 1))
     rough = np.full(len(place), DEFAULT_ROUGHNESS)
     metal = np.full(len(place), DEFAULT_METAL)
-    for who in sorted(set(owner[which].tolist())):
+    under = mesh.looks_from(points, tris, owner)
+    for who, host in sorted(set(zip(owner[which].tolist(), under[which].tolist()))):
         if not 0 <= who < len(mesh._parts):
             continue
-        m = owner[which] == who
+        m = (owner[which] == who) & (under[which] == host)
         for word, target in (("color", tint), ("roughness", rough), ("metal", metal)):
-            got = _look_at(mesh._parts[who], word, place[m])
+            got = _look_of(mesh, who, host, word, place[m], colors)
             if got is not None:
                 target[m] = got
-        if who < len(mesh.part_names) and mesh.part_names[who] in (colors or {}):
-            tint[m] = colors[mesh.part_names[who]]
     done = np.zeros((size, size), bool)
     done[rows, cols] = True
     pictures = []
@@ -935,19 +951,19 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=DEFAULT_ROUGHNE
         offset += len(data) + pad
         return len(accessors) - 1
 
-    for who in sorted(set(owner.tolist())):
-        mine = tris[owner == who]
-        n = normals[owner == who]
+    under = mesh.looks_from(points, tris, owner)
+    for who, host in sorted(set(zip(owner.tolist(), under.tolist()))):
+        here = (owner == who) & (under == host)
+        mine = tris[here]
+        n = normals[here]
         # a glTF vertex is a point, a UV and a normal: split where the normal differs
         keys = np.concatenate([mine.reshape(-1, 1).astype(np.float64), np.round(n.reshape(-1, 3), 5)], axis=1)
         _unique, first, index = np.unique(keys, axis=0, return_index=True, return_inverse=True)
         source = mine.reshape(-1)[first]
         name = mesh.part_names[who] if 0 <= who < len(mesh.part_names) else "shape"
         part = mesh._parts[who] if mesh._parts and 0 <= who < len(mesh._parts) else None
-        said = lambda word: None if part is None else _look_at(part, word, np.zeros((1, 3)))
-        rgb = (colors or {}).get(name)
-        if rgb is None:
-            rgb = said("color")[0] if said("color") is not None else color
+        said = lambda word: None if part is None else _look_of(mesh, who, host, word, np.zeros((1, 3)), colors)
+        rgb = said("color")[0] if said("color") is not None else (colors or {}).get(name, color)
         surface = {"baseColorFactor": [float(rgb[0]), float(rgb[1]), float(rgb[2]), 1.0],
                    "roughnessFactor": float(said("roughness")[0]) if said("roughness") is not None else float(roughness),
                    "metallicFactor": float(said("metal")[0]) if said("metal") is not None else float(metalness)}
@@ -974,10 +990,10 @@ def gltf_bytes(mesh, colors=None, color=DEFAULT_COLOR, roughness=DEFAULT_ROUGHNE
         if poses:
             primitives[-1]["targets"] = [
                 {"POSITION": add(y_up(pose[source] - points[source]).astype(np.float32), "VEC3", 34962, bounds=True),
-                 "NORMAL": add(y_up((turned[owner == who] - n).reshape(-1, 3)[first]).astype(np.float32), "VEC3", 34962)}
+                 "NORMAL": add(y_up((turned[here] - n).reshape(-1, 3)[first]).astype(np.float32), "VEC3", 34962)}
                 for pose, turned in zip(poses, pose_normals)]
         if tangent is not None:
-            mine_t = tangent[owner == who].reshape(-1, 4)[first]
+            mine_t = tangent[here].reshape(-1, 4)[first]
             turned = np.concatenate([y_up(mine_t[:, :3]), mine_t[:, 3:]], axis=1)
             primitives[-1]["attributes"]["TANGENT"] = add(turned.astype(np.float32), "VEC4", 34962)
     document = {"asset": {"version": "2.0", "generator": "Code Shapes"}, "scene": 0, "scenes": [{"nodes": [0]}],

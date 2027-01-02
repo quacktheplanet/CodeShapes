@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **A cut looks like what was cut.** The inside of a window in a brick wall is brick, in files and on the live page.
+  In a file those faces used to be plain grey, and the page gave them the look of the first part in the shape,
+  whichever part they were in. What the cutter says itself still holds, so a doorway can have painted sides.
 - **The live page shows `color`, `roughness` and `metal` as they are written.** Each part used to get one plain
   colour, so a brick wall was grey and the glazed pot had no glaze, and roughness and metal were left out. Now the
   page works them out at every pixel, from the same maths a glTF file's textures are painted from, and a wall of a

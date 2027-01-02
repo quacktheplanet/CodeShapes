@@ -406,6 +406,10 @@ part pot
   material, and looks that change from place to place are painted into textures in the shape's
   own UV layout. The live page works them out at every pixel, so a pattern shows on a flat wall
   of one face too, and follows the sliders. OBJ and STL files have no materials, so they ignore them.
+- The faces a `subtract` or `intersect` part leaves look like the part that was cut, so the inside
+  of a window in a brick wall is brick. Whatever the cutting part says itself holds instead: give a
+  doorway its own `color` and its sides are painted. Where parts overlap, the last one written
+  counts, and a flat face has one look: of the part that most of it is in.
 - Colours are linear (not sRGB). A part that doesn't say gets a neutral grey.
 
 ## Rounds and chamfers

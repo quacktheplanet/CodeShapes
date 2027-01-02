@@ -203,5 +203,94 @@ def test_a_face_on_the_edge_of_a_brick_is_one_brick(monkeypatch):
     assert shade(32) in reds(), "read right on the edge, the top was a course of its own"
 
 
+CUTS = """
+part brick
+  rect 3, 0.2
+  extrude 2
+  color 0.6, 0.1 + 0.1 * step(fract(z / 0.1), 0.2), 0.1
+part boards
+  rect 0.2, 2
+  extrude 2
+  translate x 3 y 1
+  color 0.1, 0.5 + 0.1 * step(fract(z / 0.1), 0.2), 0.1
+  roughness 0.8
+part windows subtract
+  rect 8, 0.5
+  extrude 0.5
+  translate x 2 y 1.2 z 1
+part hole subtract
+  rect 0.5, 0.5
+  extrude 0.5
+  translate x 0.2 z 1
+  metal 1
+part door subtract
+  rect 0.6, 0.5
+  extrude 1.5
+  translate x -0.9
+  color 0.05, 0.05, 0.7
+"""
+
+
+def _looks(source):
+    """{(whose face, whose look): area} of a shape, from Python."""
+    mesh = export.build(parse(source), {})
+    points, _uvs, tris, owner, _info = mesh.atlas()
+    under, corners = mesh.looks_from(points, tris, owner), points[tris]
+    area = np.linalg.norm(np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0]), axis=1) / 2
+    name = mesh.part_names
+    return mesh, {(name[a], name[b]): round(float(area[(owner == a) & (under == b)].sum()), 4)
+                  for a, b in set(zip(owner.tolist(), under.tolist()))}
+
+
+def test_a_cut_shows_what_was_cut():
+    mesh, seen = _looks(CUTS)
+    cuts = {k: v for k, v in seen.items() if k[0] not in ("brick", "boards")}
+    assert cuts == {("windows", "boards"): 0.4, ("hole", "brick"): 0.4, ("door", "brick"): 0.72}
+    # a part cut before it was written is not what a cut shows, and of parts that overlap the last one is
+    _mesh, seen = _looks("part a\n  rect 2, 1\n  extrude 1\npart b\n  rect 1, 1\n  extrude 1\npart c subtract\n"
+                         "  rect 0.5, 2\n  extrude 0.5\n  translate z 0.7\npart d\n  rect 0.2, 0.2\n  extrude 3\n  translate x 5\n")
+    assert [k for k in seen if k[0] == "c"] == [("c", "b")]
+
+
+def test_a_cut_in_a_gltf_file_looks_like_what_was_cut(tmp_path):
+    mesh, path = export.build(parse(CUTS), {}), str(tmp_path / "cuts.glb")
+    export.write(mesh, path, paint=0)
+    said = {m["name"]: m["pbrMetallicRoughness"] for m in _gltf(path)[0]["materials"]}
+    assert said["windows"] == said["boards"], "nothing said: all of it from the boards"
+    assert said["hole"]["baseColorFactor"] == said["brick"]["baseColorFactor"] and said["hole"]["metallicFactor"] == 1.0, \
+        "what the cutter says itself holds, the rest comes from the brick"
+    assert said["door"]["baseColorFactor"][:3] == pytest.approx([0.05, 0.05, 0.7])
+    tint, _rest = export.bake_look(mesh, 256)
+    plain = round((1.055 * export.DEFAULT_COLOR[0] ** (1 / 2.4) - 0.055) * 255)
+    points, uvs, tris, _owner, _info = mesh.atlas()
+    rows, cols, _which, _weights = export._texels(uvs, tris, 256)
+    assert not (np.abs(tint[rows, cols].astype(int) - plain).max(axis=1) < 3).any(), "no face is left plain"
+    export.write(mesh, path, colors={"boards": (1.0, 0.0, 1.0)}, paint=0)
+    said = {m["name"]: m["pbrMetallicRoughness"]["baseColorFactor"][:3] for m in _gltf(path)[0]["materials"]}
+    assert said["windows"] == [1.0, 0.0, 1.0], "a colour given by hand reaches the cuts in that part"
+
+
+def test_the_page_gives_a_cut_the_look_python_gives(chrome):
+    source = CUTS
+    view, errors = _open(chrome, source.replace("roughness 0.8", "roughness 0.8 # the page's own build"))
+    view.wait_for_function("window.shapeStats.faces > 20", timeout=60000)
+    got = view.evaluate("""async () => {
+      const engine = await import("https://cdn.jsdelivr.net/npm/manifold-3d@4.0.0/manifold.js"), wasm = await engine.default();
+      wasm.setup();
+      const shape = CodeShapes.parse(%s), parts = shape.buildParts(shape.values()), cut = CodeShapes.combine(parts, wasm, []);
+      const from = CodeShapes.looksFrom(parts, cut), areas = {}, at = (i) => [0, 1, 2].map((c) => cut.verts[3 * i + c]);
+      from.forEach((host, k) => {
+        const [a, b, c] = [0, 1, 2].map((i) => at(cut.tris[3 * k + i])), u = b.map((x, i) => x - a[i]), v = c.map((x, i) => x - a[i]);
+        const key = parts[cut.partOfTri[k]].name + "," + parts[host].name;
+        areas[key] = (areas[key] || 0) + Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) / 2;
+      });
+      return areas; }""" % json.dumps(source))
+    want = _looks(source)[1]
+    assert {tuple(k.split(",")) for k in got} == set(want)
+    assert all(got[",".join(k)] == pytest.approx(v, abs=1e-3) for k, v in want.items())
+    assert errors == []
+    view.close()
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q"]))

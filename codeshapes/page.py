@@ -234,13 +234,16 @@ const holder = new THREE.Group();
 scene.add(holder);
 const lin = (c) => new THREE.Color(c[0], c[1], c[2]);
 const materials = {};
-function material(name) {
-  if (!materials[name]) {
-    const made = materials[name] = new THREE.MeshStandardMaterial({
-      color: lin(data.colors[name] || data.color), roughness: data.roughness, metalness: data.metalness, side: THREE.DoubleSide });
-    if (renderer.capabilities.isWebGL2) dress(made, CodeShapes.lookProgram(shape, name), (data.given || []).includes(name));
+// `under` is the part `name` cut into: the faces a cut leaves look like it, in whatever the cutter doesn't say
+function material(name, under = name) {
+  const key = under === name ? name : name + " in " + under;
+  if (!materials[key]) {
+    const given = data.given || [], says = given.includes(name) || (shape.parts.find((p) => p[0] === name) || [0, 0, []])[2].some((op) => op[0] === "color");
+    const made = materials[key] = new THREE.MeshStandardMaterial({
+      color: lin(data.colors[name] || data.colors[under] || data.color), roughness: data.roughness, metalness: data.metalness, side: THREE.DoubleSide });
+    if (renderer.capabilities.isWebGL2) dress(made, CodeShapes.lookProgram(shape, name, under), given.includes(says ? name : under));
   }
-  return materials[name];
+  return materials[key];
 }
 // A part's colour, roughness and metal are maths, so they are worked out at every pixel, from the same text the
 // textures of a glTF file are painted from: a pattern shows on a flat wall of one face as well as on a round pot.
@@ -419,7 +422,7 @@ function build() {
     }
   } catch (e) { showError(e.message); return; }
   // the looks are checked before anything is drawn: a mistake in one is said the way any other mistake is
-  try { for (const p of parts) if (p.mode === "add") material(p.name); feedLooks(); } catch (e) { showError(e.message); return; }
+  try { for (const p of parts) material(p.name); } catch (e) { showError(e.message); return; }
   errBox.textContent = "";
   try { syncParticles(parts); } catch (e) { showError(e.message); return; }
   last = { parts, cut };
@@ -430,16 +433,17 @@ function build() {
   holder.clear();
   let faces = 0;
   if (cut) {
-    // one mesh per part that still shows, from the cut triangles that part left behind
-    const byPart = new Map();
+    // one mesh per part that still shows, from the cut triangles that part left behind; a part that cuts
+    // leaves one for each part it cut into, because they look different
+    const byPart = new Map(), from = CodeShapes.looksFrom(parts, cut), first = (parts.find((p) => p.mode === "add") || { name: "shape" }).name;
     for (let k = 0; k < cut.partOfTri.length; k++) {
-      const who = cut.partOfTri[k];
-      if (!byPart.has(who)) byPart.set(who, []);
-      byPart.get(who).push([cut.tris[3 * k], cut.tris[3 * k + 1], cut.tris[3 * k + 2]]);
+      const key = cut.partOfTri[k] + "," + from[k];
+      if (!byPart.has(key)) byPart.set(key, [cut.partOfTri[k], from[k], []]);
+      byPart.get(key)[2].push([cut.tris[3 * k], cut.tris[3 * k + 1], cut.tris[3 * k + 2]]);
     }
-    for (const [who, tris] of byPart) {
+    for (const [who, host, tris] of byPart.values()) {
       const name = who >= 0 ? parts[who].name : "shape";
-      const mesh = new THREE.Mesh(geometry({ verts: cut.verts, polygons: () => tris }), material(who >= 0 && parts[who].mode === "add" ? name : (parts.find((p) => p.mode === "add") || { name }).name));
+      const mesh = new THREE.Mesh(geometry({ verts: cut.verts, polygons: () => tris }), who >= 0 ? material(name, parts[host].name) : material(first));
       mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = name;
       mesh.visible = !hiddenParts.has(name);
       holder.add(mesh);
@@ -455,6 +459,7 @@ function build() {
       faces += part.solid.faceCount;
     }
   }
+  feedLooks();
   const box = new THREE.Box3().setFromObject(holder);
   if (!box.isEmpty()) {
     const size = box.getSize(new THREE.Vector3()), centre = box.getCenter(new THREE.Vector3()), radius = size.length() / 2 || 1;

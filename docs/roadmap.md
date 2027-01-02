@@ -49,8 +49,8 @@ These are the steps proposed in [design.md](design.md), in order.
    that are moved or copied after their displace (they are built in full today).
 4. **Materials as code.** *Done:* `color`, `roughness` and `metal` as maths of position, exported
    as glTF materials, painted into textures where they vary, and worked out at every pixel in the
-   live page. *Still to do:* faces left by a cut take the look of the part they were cut from (a
-   file gives them the cutter's look, the page the first part's); bumps and pictures as looks.
+   live page. A cut shows the look of the part it went into. *Still to do:* bumps and pictures
+   as looks.
 5. **Hand-made meshes as parts.** Import a mesh, then cut, drape and displace against it.
 6. **One compiled core.** A single implementation that runs natively and in the browser,
    once a conformance suite exists to make the move safe.

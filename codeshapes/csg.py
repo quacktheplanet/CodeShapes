@@ -368,6 +368,58 @@ def _convex_pieces(tris, verts):
     return [polys[k] for k in sorted(polys)]
 
 
+def looks_from(parts, points, tris, owner):
+    """Which part each triangle of the combined shape takes its look from, (m,) ints. Its own,
+    except for the faces a part that cuts has left: those show what was cut, so they look like the
+    part just behind them (of parts that overlap there, the last one written). A flat face is
+    decided as a whole, by area. The same rule as looksFrom in shapes.js."""
+    tris, owner = np.asarray(tris, np.int64), np.asarray(owner, np.int64)
+    out = owner.copy()
+    points = np.asarray(points, np.float64)
+    inset = 1e-5 * float(np.linalg.norm(np.ptp(points, axis=0))) / 2 if len(points) else 0.0
+    for who in np.unique(owner):
+        if not 0 <= who < len(parts) or parts[who].mode == "add":
+            continue
+        mine = np.nonzero(owner == who)[0]
+        hosts = [k for k in range(who) if parts[k].mode == "add" and not parts[k].solid.empty]
+        if not hosts:
+            continue
+        out[mine] = hosts[0]
+        if len(hosts) == 1:
+            continue
+        corners = points[tris[mine]]
+        cross = np.cross(corners[:, 1] - corners[:, 0], corners[:, 2] - corners[:, 0])
+        area = np.linalg.norm(cross, axis=1)
+        normal = cross / np.maximum(area, 1e-30)[:, None]
+        at = corners.mean(axis=1) - normal * inset
+        behind = np.full(len(mine), -1)
+        for k in hosts:
+            behind[solids.inside(at, parts[k].solid)] = k
+        # the triangles of one flat face: joined across the edges they share
+        face, edges = list(range(len(mine))), {}
+
+        def find(a):
+            while face[a] != a:
+                face[a] = face[face[a]]
+                a = face[a]
+            return a
+        for j, t in enumerate(tris[mine].tolist()):
+            for a, b in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])):
+                other = edges.setdefault((min(a, b), max(a, b)), j)
+                if other != j and float(normal[j] @ normal[other]) > 0.99999:
+                    face[find(j)] = find(other)
+        votes = {}
+        for j in range(len(mine)):
+            if behind[j] >= 0:
+                tally = votes.setdefault(find(j), {})
+                tally[behind[j]] = tally.get(behind[j], 0.0) + area[j]
+        for j, k in enumerate(mine):
+            tally = votes.get(find(j))
+            if tally:
+                out[k] = max(sorted(tally), key=lambda h: tally[h] * (1 + 1e-6 * h))
+    return out
+
+
 def polygons(result):
     """(polys, part_of_poly): the combined shape as faces rather than triangles."""
     tris, part, face = result.tris, result.part_of_tri, result.face_of_tri
